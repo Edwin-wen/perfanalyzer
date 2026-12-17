@@ -1,0 +1,167 @@
+export interface DeviceInfo {
+  platform: string;
+  isAdmin: boolean;
+  wprUsable: boolean;
+  wprAvailable: boolean;
+  xperfAvailable: boolean;
+  supportedExtensions: string[];
+  notes: string;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  name: string;
+}
+
+export type RecordEngine = 'auto' | 'wpr' | 'xperf';
+
+export interface StartRecordResult {
+  sessionId: string;
+  startedAtMs: number;
+  engine: string;
+  outputPath: string;
+}
+
+export interface StopRecordResult {
+  sessionId: string;
+  etlPath: string;
+  durationMs: number;
+  engine: string;
+  fileSizeBytes: number;
+}
+
+export interface ImportProgress {
+  stage: string;
+  percent: number;
+  message: string;
+}
+
+export interface SpanStat {
+  category: string;
+  name: string;
+  count: number;
+  totalMs: number;
+  avgMs: number;
+  p95Ms: number;
+  maxMs: number;
+  avgWaitMs: number | null;
+}
+
+export interface AnomalyAnchor {
+  startMs: number;
+  endMs: number;
+  kind: 'jank' | 'span' | 'metric' | 'info';
+  level: string;
+  title: string;
+  threadName?: string | null;
+  spanName?: string | null;
+  detail?: string | null;
+}
+
+export interface TraceSummary {
+  platform: string;
+  appName: string;
+  cpuCores: number;
+  durationMs: number;
+  targetFps: number;
+  hasSchedData: boolean;
+  hasCpuSamples: boolean;
+  sourceFile: string;
+  globalMetrics: {
+    avgFps: number | null;
+    minFps: number | null;
+    moderateJanks: number;
+    severeJanks: number;
+    peakMemoryRssMb: number | null;
+    avgProcessCpuPct: number | null;
+    totalSamples: number;
+  };
+  topSpansByTotal: SpanStat[];
+  topSpansByMax: SpanStat[];
+  topHotFunctions: Array<{ module: string; symbol: string; samples: number; pct: number }>;
+  anomalyAnchors: AnomalyAnchor[];
+  dataNotes: string[];
+}
+
+export interface ImportResult {
+  dbPath: string;
+  sourcePath: string;
+  summary: TraceSummary;
+}
+
+export interface HistoryItem {
+  dbPath: string;
+  fileName: string;
+  modifiedMs: number;
+  summary: TraceSummary;
+}
+
+export interface MainTrace {
+  dbPath: string;
+  fileName: string;
+  summary: TraceSummary;
+}
+
+export type LlmProtocol = 'openai-compatible' | 'openai-chat' | 'openai-responses';
+
+export interface LlmConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  protocol: LlmProtocol;
+}
+
+/** 一个模型提供商：一组接口配置 + 该提供商下可用的模型列表。 */
+export interface LlmProvider {
+  /** 以小写字母开头的唯一标识。 */
+  id: string;
+  /** 展示名称。 */
+  name: string;
+  protocol: LlmProtocol;
+  baseUrl: string;
+  apiKey: string;
+  models: string[];
+}
+
+/** 当前会话选中的提供商与模型。 */
+export interface LlmSelection {
+  providerId: string;
+  model: string;
+}
+
+/** 中间区域展示的 Markdown 报告预览。 */
+export interface ReportPreview {
+  content: string;
+  path: string | null;
+}
+
+export interface ToolCapsuleData {
+  id: string;
+  name: string;
+  state: 'running' | 'done' | 'error';
+  args?: unknown;
+  result?: unknown;
+  error?: string;
+  startedAt: number;
+  durationMs?: number;
+}
+
+export type AssistantPart =
+  | { type: 'text'; id: string; text: string }
+  | ({ type: 'tool' } & ToolCapsuleData);
+
+export interface ChatTurn {
+  id: string;
+  user: string;
+  assistant: {
+    parts: AssistantPart[];
+  };
+}
+
+export type ToastKind = 'info' | 'success' | 'error';
+
+export interface ToastItem {
+  id: number;
+  kind: ToastKind;
+  text: string;
+}

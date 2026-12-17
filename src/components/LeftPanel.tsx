@@ -1,0 +1,1119 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { open } from '@tauri-apps/plugin-dialog';
+import { listen } from '@tauri-apps/api/event';
+import { api, errText } from '../api';
+import type {
+  DeviceInfo,
+  HistoryItem,
+  ImportProgress,
+  ImportResult,
+  MainTrace,
+  ProcessInfo,
+  RecordEngine,
+  StopRecordResult,
+  ToastKind,
+} from '../types';
+import {
+  formatBytes,
+  formatDuration,
+  formatElapsed,
+  formatEpoch,
+  formatMs,
+  platformLabel,
+} from '../lib/format';
+import { Badge, EmptyHint, IconButton, SectionTitle, Spinner } from './ui';
+
+interface LeftPanelProps {
+  device: DeviceInfo | null;
+  deviceLoading: boolean;
+  onRefreshDevice: () => void;
+  mainTrace: MainTrace | null;
+  compareDbPath: string | null;
+  history: HistoryItem[];
+  historyLoading: boolean;
+  onRefreshHistory: () => void;
+  onSelectMain: (item: HistoryItem) => void;
+  onSelectCompare: (dbPath: string | null) => void;
+  onDeleteHistory: (item: HistoryItem) => void;
+  onTraceLoaded: (result: ImportResult) => void;
+  droppedPath: string | null;
+  onDroppedConsumed: () => void;
+  notify: (kind: ToastKind, text: string) => void;
+}
+
+type RecState = 'idle' | 'starting' | 'recording' | 'stopping';
+
+function parsePdbPaths(text: string): string[] {
+  return text
+    .split(';')
+    .map((s) => s.trim().replace(/^"+|"+$/g, ''))
+    .filter(Boolean);
+}
+
+/** 解析进程名正则过滤配置：每行或用分号分隔，多个正则之间为 OR。 */
+function parseProcessFilters(text: string): string[] {
+  return Array.from(
+    new Set(
+      text
+        .split(/[;\r\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+function validateProcessFilters(patterns: string[]): string | null {
+  for (const pattern of patterns) {
+    try {
+      new RegExp(pattern, 'i');
+    } catch (e) {
+      return `进程过滤正则无效「${pattern}」：${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+  return null;
+}
+
+export default function LeftPanel(props: LeftPanelProps) {
+  const {
+    device,
+    deviceLoading,
+    onRefreshDevice,
+    mainTrace,
+    compareDbPath,
+    history,
+    historyLoading,
+    onRefreshHistory,
+    onSelectMain,
+    onSelectCompare,
+    onDeleteHistory,
+    onTraceLoaded,
+    droppedPath,
+    onDroppedConsumed,
+    notify,
+  } = props;
+
+  /* ---------------- device ---------------- */
+  const isWindows = (device?.platform || '').toLowerCase() === 'windows';
+
+  /* ---------------- processes ---------------- */
+  const [processes, setProcesses] = useState<ProcessInfo[]>([]);
+  const [procLoading, setProcLoading] = useState(false);
+  const [procError, setProcError] = useState<string | null>(null);
+  const [procFilter, setProcFilter] = useState('');
+  const [selectedPid, setSelectedPid] = useState<number | null>(null);
+  const [processFilterText, setProcessFilterText] = useState(() => {
+    try {
+      return window.localStorage.getItem('pa.process.filter') ?? '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('pa.process.filter', processFilterText);
+    } catch {
+      // localStorage 不可用时仅本次会话生效
+    }
+  }, [processFilterText]);
+
+  const loadProcesses = async () => {
+    if (!isWindows) {
+      setProcesses([]);
+      return;
+    }
+    setProcLoading(true);
+    setProcError(null);
+    try {
+      const list = await api.listProcesses();
+      setProcesses(Array.isArray(list) ? list : []);
+    } catch (e) {
+      setProcError(errText(e));
+    } finally {
+      setProcLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!device) return;
+    if (isWindows) void loadProcesses();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [device?.platform]);
+
+  const filteredProcesses = useMemo(() => {
+    const q = procFilter.trim().toLowerCase();
+    const list = q
+      ? processes.filter(
+          (p) => p.name.toLowerCase().includes(q) || String(p.pid).includes(q),
+        )
+      : processes;
+    return [...list].sort((a, b) => a.name.localeCompare(b.name) || a.pid - b.pid);
+  }, [processes, procFilter]);
+
+  const selectedProcess = selectedPid != null ? processes.find((p) => p.pid === selectedPid) : null;
+  const activeProcessFilters = parseProcessFilters(processFilterText);
+
+  /* ---------------- recording ---------------- */
+  const [engine, setEngine] = useState<RecordEngine>('auto');
+  const [recState, setRecState] = useState<RecState>('idle');
+  const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [activeEngine, setActiveEngine] = useState<string | null>(null);
+  const [outputPath, setOutputPath] = useState<string | null>(null);
+  const [lastStop, setLastStop] = useState<StopRecordResult | null>(null);
+  const [recError, setRecError] = useState<string | null>(null);
+  const [startupCommand, setStartupCommand] = useState(() => {
+    try {
+      return window.localStorage.getItem('pa.record.command') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [durationText, setDurationText] = useState(() => {
+    try {
+      return window.localStorage.getItem('pa.record.seconds') ?? '30';
+    } catch {
+      return '30';
+    }
+  });
+  const [outputDir, setOutputDir] = useState(() => {
+    try {
+      return window.localStorage.getItem('pa.record.outputDir') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  /** 定时录制的预计自动停止时间（仅用于前端倒计时展示，实际停止由后端线程执行）。 */
+  const [autoStopAt, setAutoStopAt] = useState<number | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('pa.record.command', startupCommand);
+      window.localStorage.setItem('pa.record.seconds', durationText);
+      window.localStorage.setItem('pa.record.outputDir', outputDir);
+    } catch {
+      // localStorage 不可用时仅本次会话生效
+    }
+  }, [startupCommand, durationText, outputDir]);
+
+  /* 接收后端定时录制自动停止的结果事件 */
+  useEffect(() => {
+    let disposed = false;
+    let unlistenStop: (() => void) | undefined;
+    let unlistenError: (() => void) | undefined;
+    void (async () => {
+      try {
+        const stopUn = await listen<StopRecordResult>('record-auto-stopped', (event) => {
+          const res = event.payload;
+          setLastStop(res);
+          setOutputPath(res.etlPath);
+          setActiveEngine(res.engine);
+          setImportFilePath(res.etlPath);
+          setElapsed(res.durationMs);
+          setRecState('idle');
+          setSessionStartedAt(null);
+          setAutoStopAt(null);
+          notify('success', `定时录制已自动停止（${formatDuration(res.durationMs)}），已生成 ETL`);
+        });
+        if (disposed) {
+          stopUn();
+          return;
+        }
+        unlistenStop = stopUn;
+        const errUn = await listen<string>('record-auto-stop-error', (event) => {
+          setRecState('idle');
+          setSessionStartedAt(null);
+          setAutoStopAt(null);
+          const message = event.payload || '自动停止录制失败';
+          setRecError(message);
+          notify('error', `自动停止录制失败：${message}`);
+        });
+        if (disposed) errUn();
+        else unlistenError = errUn;
+      } catch (e) {
+        // 非 Tauri 环境（如浏览器预览）没有事件系统，忽略即可；
+        // Tauri 环境下若监听注册失败则显式提示，避免录制结束后界面卡在“录制中”。
+        if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+          setRecError(`自动停止事件监听失败：${errText(e)}`);
+        }
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlistenStop?.();
+      unlistenError?.();
+    };
+  }, [notify]);
+
+  useEffect(() => {
+    if (recState !== 'recording' || sessionStartedAt == null) return;
+    setElapsed(Date.now() - sessionStartedAt);
+    const timer = setInterval(() => setElapsed(Date.now() - sessionStartedAt), 100);
+    return () => clearInterval(timer);
+  }, [recState, sessionStartedAt]);
+
+  const engineUsable = (e: RecordEngine): boolean => {
+    if (!device || !isWindows) return false;
+    if (e === 'auto') return device.wprUsable || device.xperfAvailable;
+    if (e === 'wpr') return device.wprUsable;
+    return device.xperfAvailable;
+  };
+
+  const handleStart = async () => {
+    if (!engineUsable(engine)) return;
+    const filterError = validateProcessFilters(activeProcessFilters);
+    if (filterError) {
+      setRecError(filterError);
+      return;
+    }
+    const secondsRaw = durationText.trim();
+    const secondsNum = secondsRaw === '' ? 0 : Number(secondsRaw);
+    if (!Number.isFinite(secondsNum) || secondsNum < 0 || secondsNum > 3600) {
+      setRecError('录制秒数需为 0 ~ 3600 之间的数字（0 表示手动停止）');
+      return;
+    }
+    const durationSecs = Math.round(secondsNum);
+    const command = startupCommand.trim();
+    const targetDir = outputDir.trim();
+    setRecError(null);
+    setLastStop(null);
+    setRecState('starting');
+    try {
+      const res = await api.startRecord({
+        targetPid: selectedPid,
+        targetProcessName: selectedProcess?.name ?? null,
+        engine,
+        startupCommand: command || null,
+        durationSecs: durationSecs > 0 ? durationSecs : null,
+        outputDir: targetDir || null,
+      });
+      setActiveEngine(res.engine);
+      setOutputPath(res.outputPath);
+      setSessionStartedAt(res.startedAtMs || Date.now());
+      setElapsed(0);
+      setAutoStopAt(durationSecs > 0 ? Date.now() + durationSecs * 1000 : null);
+      setRecState('recording');
+      const notes = [`录制已开始（引擎：${res.engine}）`];
+      if (command) notes.push('启动命令已执行');
+      if (durationSecs > 0) notes.push(`${durationSecs} 秒后自动停止`);
+      notify('success', notes.join('，'));
+    } catch (e) {
+      setRecState('idle');
+      setAutoStopAt(null);
+      setRecError(errText(e));
+      notify('error', `启动录制失败：${errText(e)}`);
+    }
+  };
+
+  const handleStop = async () => {
+    setRecError(null);
+    setRecState('stopping');
+    try {
+      const res = await api.stopRecord();
+      setLastStop(res);
+      setOutputPath(res.etlPath);
+      setActiveEngine(res.engine);
+      setRecState('idle');
+      setSessionStartedAt(null);
+      setAutoStopAt(null);
+      notify('success', `录制已停止，时长 ${formatDuration(res.durationMs)}`);
+    } catch (e) {
+      const message = errText(e);
+      if (message.includes('没有正在进行的录制会话')) {
+        // 定时录制刚好已由后端自动停止，直接回到空闲状态
+        setRecState('idle');
+        setSessionStartedAt(null);
+        setAutoStopAt(null);
+      } else {
+        setRecState('recording');
+        setRecError(message);
+        notify('error', `停止录制失败：${message}`);
+      }
+    }
+  };
+
+  const handleCancel = async () => {
+    if (recState !== 'recording') return;
+    setRecError(null);
+    try {
+      await api.cancelRecord();
+      notify('info', '录制已取消');
+    } catch (e) {
+      notify('error', `取消录制失败：${errText(e)}`);
+    } finally {
+      setRecState('idle');
+      setSessionStartedAt(null);
+      setElapsed(0);
+      setAutoStopAt(null);
+    }
+  };
+
+  const canStart = engineUsable(engine) && recState === 'idle';
+  const canStop = recState === 'recording';
+  const canCancel = recState === 'recording';
+
+  /* ---------------- import ---------------- */
+  const [importFilePath, setImportFilePath] = useState('');
+  const [pdbText, setPdbText] = useState('');
+  const [targetFps, setTargetFps] = useState('60');
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<ImportProgress | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [mockLoading, setMockLoading] = useState(false);
+
+  const runImport = async (filePathOverride?: string) => {
+    const filePath = (filePathOverride ?? importFilePath).trim();
+    if (!filePath) {
+      notify('error', '请先选择或拖入一个 .etl 文件');
+      return;
+    }
+    if (importing) return;
+    const filterError = validateProcessFilters(activeProcessFilters);
+    if (filterError) {
+      setImportError(filterError);
+      notify('error', filterError);
+      return;
+    }
+    setImportError(null);
+    setImporting(true);
+    setImportProgress({ stage: 'preparing', percent: 0, message: '准备导入…' });
+    try {
+      const fpsNum = Number(targetFps);
+      const request = {
+        filePath,
+        pdbSearchPaths: parsePdbPaths(pdbText),
+        targetFps: Number.isFinite(fpsNum) && fpsNum > 0 ? fpsNum : null,
+        // 填写进程名正则过滤后，以正则过滤为准，忽略上方单选 PID
+        targetPid: activeProcessFilters.length > 0 ? null : selectedPid,
+        processNamePatterns: activeProcessFilters,
+      };
+      const result = await api.importTrace(request, (p) => {
+        if (p && typeof p === 'object') setImportProgress(p);
+      });
+      setImportProgress({ stage: 'done', percent: 100, message: '导入完成' });
+      onTraceLoaded(result);
+      notify('success', 'Trace 导入完成');
+    } catch (e) {
+      setImportError(errText(e));
+      notify('error', `导入失败：${errText(e)}`);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const pickEtl = async () => {
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        filters: [{ name: 'Windows ETW', extensions: ['etl'] }],
+      });
+      if (typeof selected === 'string' && selected) {
+        setImportFilePath(selected);
+        setImportError(null);
+      }
+    } catch (e) {
+      notify('error', `打开文件选择框失败：${errText(e)}`);
+    }
+  };
+
+  const addPdbDir = async () => {
+    try {
+      const selected = await open({ directory: true, multiple: true });
+      const dirs = Array.isArray(selected) ? selected : selected ? [selected] : [];
+      if (dirs.length === 0) return;
+      setPdbText((prev) => {
+        const existing = parsePdbPaths(prev);
+        const merged = [...existing];
+        for (const d of dirs) if (!merged.includes(d)) merged.push(d);
+        return merged.join(';');
+      });
+    } catch (e) {
+      notify('error', `选择 PDB 目录失败：${errText(e)}`);
+    }
+  };
+
+  const pickOutputDir = async () => {
+    try {
+      const selected = await open({ directory: true, multiple: false });
+      if (typeof selected === 'string' && selected) {
+        setOutputDir(selected);
+        setRecError(null);
+      }
+    } catch (e) {
+      notify('error', `选择存放目录失败：${errText(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    if (!droppedPath) return;
+    if (/\.etl$/i.test(droppedPath)) {
+      setImportFilePath(droppedPath);
+      setImportError(null);
+      notify('info', '已接收拖入的 ETL 文件，点击「导入并分析」开始解析');
+    } else {
+      notify('error', '仅支持拖入 .etl 文件');
+    }
+    onDroppedConsumed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [droppedPath]);
+
+  const handleMock = async () => {
+    if (mockLoading) return;
+    setMockLoading(true);
+    try {
+      const result = await api.buildMockTrace();
+      onTraceLoaded(result);
+      notify('success', '示例数据已生成并加载');
+    } catch (e) {
+      notify('error', `生成示例数据失败：${errText(e)}`);
+    } finally {
+      setMockLoading(false);
+    }
+  };
+
+  const remainingSec =
+    recState === 'recording' && autoStopAt != null ? Math.max(0, (autoStopAt - Date.now()) / 1000) : null;
+
+  /* ---------------- history ---------------- */
+  return (
+    <div className="flex h-full flex-col overflow-y-auto">
+      {/* ---------- Device ---------- */}
+      <div className="border-b border-slate-800/80">
+        <SectionTitle
+          title="设备环境"
+          right={
+            <IconButton title="刷新设备信息" onClick={onRefreshDevice} disabled={deviceLoading}>
+              {deviceLoading ? (
+                <Spinner className="h-3 w-3" />
+              ) : (
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 12a9 9 0 11-2.64-6.36M21 3v6h-6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </IconButton>
+          }
+        />
+        <div className="space-y-2 px-3 pb-3">
+          {!device ? (
+            <div className="flex items-center gap-2 text-xs text-slate-500">
+              {deviceLoading ? <Spinner /> : null}
+              {deviceLoading ? '正在读取设备信息…' : '尚未获取设备信息'}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge className="border border-sky-500/30 bg-sky-500/10 text-sky-300">
+                  {platformLabel(device.platform)}
+                </Badge>
+                {isWindows ? (
+                  <Badge className="border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                    Windows ETL 录制已启用
+                  </Badge>
+                ) : (
+                  <Badge className="border border-slate-700 bg-slate-800 text-slate-400">平台受限</Badge>
+                )}
+                <Badge
+                  className={
+                    device.isAdmin
+                      ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border border-slate-700 bg-slate-800 text-slate-400'
+                  }
+                  title="录制 ETW 通常需要管理员权限"
+                >
+                  {device.isAdmin ? '管理员' : '非管理员'}
+                </Badge>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+                  <span className="text-slate-500">WPR</span>
+                  <span className={device.wprUsable ? 'text-emerald-300' : device.wprAvailable ? 'text-amber-300' : 'text-rose-300'}>
+                    {device.wprUsable ? '可用' : device.wprAvailable ? '存在但不可用' : '不可用'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+                  <span className="text-slate-500">xperf</span>
+                  <span className={device.xperfAvailable ? 'text-emerald-300' : 'text-rose-300'}>
+                    {device.xperfAvailable ? '可用' : '不可用'}
+                  </span>
+                </div>
+              </div>
+              {device.supportedExtensions?.length > 0 ? (
+                <div className="text-[10px] text-slate-500">
+                  支持格式：{device.supportedExtensions.map((e) => `.${e.replace(/^\./, '')}`).join(' ')}
+                </div>
+              ) : null}
+              {!isWindows ? (
+                <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-relaxed text-amber-200">
+                  当前仅支持 Windows ETL 录制与导入；其他平台已禁用录制能力。你仍可点击「生成示例数据」体验分析流程。
+                </div>
+              ) : null}
+              {device.notes ? (
+                <div className="rounded border border-slate-800 bg-slate-900/60 px-2 py-1.5 text-[11px] leading-relaxed text-slate-400">
+                  {device.notes}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ---------- Process ---------- */}
+      <div className="border-b border-slate-800/80">
+        <SectionTitle
+          title="目标进程"
+          subtitle={
+            activeProcessFilters.length > 0
+              ? `进程过滤：${activeProcessFilters.join('；')}`
+              : selectedProcess
+                ? `已选：${selectedProcess.name} (PID ${selectedProcess.pid})`
+                : '未指定进程（全系统录制）'
+          }
+          right={
+            <IconButton title="刷新进程列表" onClick={() => void loadProcesses()} disabled={procLoading || !isWindows}>
+              {procLoading ? (
+                <Spinner className="h-3 w-3" />
+              ) : (
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 12a9 9 0 11-2.64-6.36M21 3v6h-6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </IconButton>
+          }
+        />
+        <div className="space-y-2 px-3 pb-3">
+          {!isWindows ? (
+            <EmptyHint>非 Windows 平台，进程枚举不可用。</EmptyHint>
+          ) : (
+            <>
+              <input
+                value={procFilter}
+                onChange={(e) => setProcFilter(e.target.value)}
+                placeholder="按进程名或 PID 过滤…"
+                className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
+              />
+              {procError ? (
+                <div className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300">
+                  进程列表加载失败：{procError}
+                </div>
+              ) : null}
+              <div className="max-h-40 overflow-y-auto rounded border border-slate-800 bg-slate-950/50">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPid(null)}
+                  className={`flex w-full items-center justify-between px-2 py-1.5 text-left text-[11px] transition ${
+                    selectedPid == null
+                      ? 'bg-sky-500/15 text-sky-200'
+                      : 'text-slate-400 hover:bg-slate-800/60'
+                  }`}
+                >
+                  <span>不指定进程（全系统录制）</span>
+                  {selectedPid == null ? <span className="text-sky-400">●</span> : null}
+                </button>
+                {filteredProcesses.map((p) => (
+                  <button
+                    type="button"
+                    key={p.pid}
+                    onClick={() => setSelectedPid(p.pid)}
+                    className={`flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-[11px] transition ${
+                      selectedPid === p.pid
+                        ? 'bg-sky-500/15 text-sky-200'
+                        : 'text-slate-300 hover:bg-slate-800/60'
+                    }`}
+                    title={`${p.name} (PID ${p.pid})`}
+                  >
+                    <span className="truncate">{p.name}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-slate-500">{p.pid}</span>
+                  </button>
+                ))}
+                {procLoading && processes.length === 0 ? (
+                  <div className="flex items-center gap-2 px-2 py-2 text-[11px] text-slate-500">
+                    <Spinner className="h-3 w-3" /> 正在枚举进程…
+                  </div>
+                ) : null}
+                {!procLoading && filteredProcesses.length === 0 && processes.length > 0 ? (
+                  <div className="px-2 py-2 text-[11px] text-slate-500">没有匹配的进程</div>
+                ) : null}
+              </div>
+              <div className="rounded border border-slate-800 bg-slate-900/40 px-2 py-1.5">
+                <label
+                  className="mb-1 block text-[11px] text-slate-400"
+                  htmlFor="process-name-filter"
+                >
+                  进程名正则过滤（可多个）
+                </label>
+                <textarea
+                  id="process-name-filter"
+                  value={processFilterText}
+                  onChange={(e) => setProcessFilterText(e.target.value)}
+                  rows={2}
+                  placeholder={'例如：^et\\.exe$;^wps'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
+                />
+                <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                  每行或用 ; 分隔，匹配任一正则的进程会被保留（按进程名匹配，不区分大小写）。例如
+                  <code className="mx-1 rounded bg-slate-800 px-1 font-mono">^et\.exe$</code>
+                  与
+                  <code className="mx-1 rounded bg-slate-800 px-1 font-mono">^wps</code>
+                  可只保留 et.exe 和 wps 开头的进程；导入解析时生效，填写后忽略上方单选进程。
+                </p>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ---------- Recording ---------- */}
+      <div className="border-b border-slate-800/80">
+        <SectionTitle
+          title="实时录制"
+          subtitle="可执行启动命令并定时录制，停止后生成 .etl 导入"
+        />
+        <div className="space-y-2 px-3 pb-3">
+          <div className="flex items-center gap-2">
+            <label className="w-14 shrink-0 text-[11px] text-slate-500" htmlFor="record-engine">
+              录制引擎
+            </label>
+            <select
+              id="record-engine"
+              value={engine}
+              onChange={(e) => setEngine(e.target.value as RecordEngine)}
+              disabled={recState !== 'idle'}
+              className="flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-500/70 disabled:opacity-50"
+            >
+              <option value="auto">自动（auto）</option>
+              <option value="wpr">WPR</option>
+              <option value="xperf">xperf</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] text-slate-500" htmlFor="record-startup-command">
+              启动命令（可选）
+            </label>
+            <input
+              id="record-startup-command"
+              value={startupCommand}
+              onChange={(e) => setStartupCommand(e.target.value)}
+              disabled={recState !== 'idle'}
+              placeholder='例如："C:\Program Files\App\app.exe" --arg'
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70 disabled:opacity-50"
+            />
+            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+              点击「开始录制」后执行该命令；支持带参数与引号的完整命令行，留空则只录制系统事件。
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="w-14 shrink-0 text-[11px] text-slate-500" htmlFor="record-duration">
+              录制秒数
+            </label>
+            <input
+              id="record-duration"
+              type="number"
+              min={0}
+              max={3600}
+              step={1}
+              value={durationText}
+              onChange={(e) => setDurationText(e.target.value)}
+              disabled={recState !== 'idle'}
+              className="w-20 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-sky-500/70 disabled:opacity-50"
+            />
+            <span className="text-[10px] text-slate-500">秒后自动停止（0 = 手动停止）</span>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] text-slate-500" htmlFor="record-output-dir">
+              性能文件存放目录（可选）
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                id="record-output-dir"
+                value={outputDir}
+                onChange={(e) => setOutputDir(e.target.value)}
+                disabled={recState !== 'idle'}
+                placeholder="留空使用默认目录"
+                autoComplete="off"
+                spellCheck={false}
+                className="min-w-0 flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70 disabled:opacity-50"
+              />
+              <button
+                type="button"
+                onClick={() => void pickOutputDir()}
+                disabled={recState !== 'idle'}
+                className="shrink-0 rounded border border-slate-700 bg-slate-800/70 px-2 py-1.5 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                选择目录
+              </button>
+            </div>
+            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+              录制的 .etl 性能文件将保存在此目录；留空使用应用默认目录，支持绝对路径。
+            </p>
+          </div>
+
+          {!isWindows ? (
+            <div className="rounded border border-slate-800 bg-slate-900/60 px-2 py-1.5 text-[11px] text-slate-500">
+              当前平台不支持录制，按钮已禁用。
+            </div>
+          ) : device && !engineUsable(engine) ? (
+            <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">
+              {engine === 'wpr'
+                ? 'WPR 不可用（可能需要管理员权限或 Windows 版本不支持）。'
+                : engine === 'xperf'
+                  ? 'xperf 不可用（请安装 Windows Performance Toolkit）。'
+                  : 'WPR 与 xperf 均不可用，无法录制。'}
+            </div>
+          ) : null}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleStart()}
+              disabled={!canStart}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded bg-rose-600/90 px-2 py-1.5 text-xs font-medium text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+            >
+              {recState === 'starting' ? <Spinner className="h-3 w-3" /> : null}
+              开始录制
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleStop()}
+              disabled={!canStop}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded bg-sky-600/90 px-2 py-1.5 text-xs font-medium text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+            >
+              {recState === 'stopping' ? <Spinner className="h-3 w-3" /> : null}
+              停止录制
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCancel()}
+              disabled={!canCancel}
+              className="inline-flex items-center justify-center rounded border border-slate-700 bg-slate-800/60 px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+              title="取消录制并丢弃输出"
+            >
+              取消
+            </button>
+          </div>
+
+          {recState === 'recording' || recState === 'stopping' ? (
+            <div className="flex items-center justify-between rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1.5">
+              <span className="flex items-center gap-1.5 text-[11px] text-rose-200">
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-70" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
+                </span>
+                {recState === 'stopping' || (remainingSec != null && remainingSec <= 0)
+                  ? '正在停止并生成 ETL…'
+                  : '录制中'}
+              </span>
+              <span className="flex items-baseline gap-2 font-mono text-rose-100">
+                <span className="text-sm">{formatElapsed(elapsed)}</span>
+                {remainingSec != null ? (
+                  <span className="text-[10px] text-rose-200/80">剩余 {remainingSec.toFixed(1)}s</span>
+                ) : null}
+              </span>
+            </div>
+          ) : null}
+
+          {recError ? (
+            <div className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[11px] leading-relaxed text-rose-300">
+              {recError}
+            </div>
+          ) : null}
+
+          {lastStop ? (
+            <div className="space-y-1 rounded border border-emerald-500/25 bg-emerald-500/5 px-2 py-1.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-emerald-300">录制完成</span>
+                <span className="text-slate-400">
+                  引擎 {lastStop.engine} · {formatDuration(lastStop.durationMs)} · {formatBytes(lastStop.fileSizeBytes)}
+                </span>
+              </div>
+              <div className="break-all font-mono text-[10px] leading-relaxed text-slate-400">{lastStop.etlPath}</div>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportFilePath(lastStop.etlPath);
+                  void runImport(lastStop.etlPath);
+                }}
+                disabled={importing}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {importing ? <Spinner className="h-3 w-3" /> : null}
+                导入此 ETL
+              </button>
+            </div>
+          ) : null}
+
+          {recState === 'recording' && activeEngine && outputPath ? (
+            <div className="text-[10px] leading-relaxed text-slate-500">
+              引擎 {activeEngine} · 输出 <span className="break-all font-mono">{outputPath}</span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {/* ---------- Import ---------- */}
+      <div className="border-b border-slate-800/80">
+        <SectionTitle title="导入 Trace" subtitle="选择或拖入 .etl，配置符号目录与目标帧率" />
+        <div className="space-y-2 px-3 pb-3">
+          <div className="flex items-center gap-1.5">
+            <input
+              value={importFilePath}
+              onChange={(e) => setImportFilePath(e.target.value)}
+              placeholder=".etl 文件路径（也可拖入窗口）"
+              className="min-w-0 flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
+            />
+            <button
+              type="button"
+              onClick={() => void pickEtl()}
+              className="shrink-0 rounded border border-slate-700 bg-slate-800/70 px-2 py-1.5 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white"
+            >
+              选择文件
+            </button>
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="text-[11px] text-slate-500" htmlFor="pdb-paths">
+                PDB 符号目录（; 分隔）
+              </label>
+              <button
+                type="button"
+                onClick={() => void addPdbDir()}
+                className="rounded border border-slate-700 bg-slate-800/60 px-1.5 py-0.5 text-[10px] text-slate-300 transition hover:border-sky-500/60 hover:text-white"
+              >
+                + 添加目录
+              </button>
+            </div>
+            <textarea
+              id="pdb-paths"
+              value={pdbText}
+              onChange={(e) => setPdbText(e.target.value)}
+              rows={2}
+              placeholder="例如：C:\Symbols;D:\build\out\Debug"
+              className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="w-14 shrink-0 text-[11px] text-slate-500" htmlFor="target-fps">
+              目标帧率
+            </label>
+            <input
+              id="target-fps"
+              type="number"
+              min={1}
+              max={1000}
+              value={targetFps}
+              onChange={(e) => setTargetFps(e.target.value)}
+              className="w-20 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-sky-500/70"
+            />
+            <span className="text-[10px] text-slate-500">FPS，用于计算卡顿阈值</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void runImport()}
+            disabled={importing || !importFilePath.trim()}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-sky-600 px-2 py-1.5 text-xs font-medium text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+          >
+            {importing ? <Spinner className="h-3 w-3" /> : null}
+            {importing ? '正在导入…' : '导入并分析'}
+          </button>
+
+          {importProgress ? (
+            <div className="space-y-1">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    importError ? 'bg-rose-500' : importProgress.percent >= 100 ? 'bg-emerald-500' : 'bg-sky-500'
+                  }`}
+                  style={{ width: `${Math.max(0, Math.min(100, importProgress.percent))}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                <span className="truncate">
+                  <span className="mr-1 text-slate-500">[{importProgress.stage}]</span>
+                  {importProgress.message}
+                </span>
+                <span className="shrink-0 font-mono">{Math.round(importProgress.percent)}%</span>
+              </div>
+            </div>
+          ) : null}
+
+          {importError ? (
+            <div className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[11px] leading-relaxed text-rose-300">
+              导入失败：{importError}
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => void handleMock()}
+            disabled={mockLoading}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-violet-500/40 bg-violet-500/10 px-2 py-1.5 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+            title="无需录制与导入，生成一份示例 Trace 用于体验完整分析流程"
+          >
+            {mockLoading ? <Spinner className="h-3 w-3" /> : null}
+            {mockLoading ? '正在生成…' : '生成示例数据'}
+          </button>
+        </div>
+      </div>
+
+      {/* ---------- History ---------- */}
+      <div className="flex-1">
+        <SectionTitle
+          title="历史 Trace"
+          subtitle={
+            compareDbPath
+              ? `对比模式：${history.find((h) => h.dbPath === compareDbPath)?.fileName || compareDbPath.split(/[\\/]/).pop()}`
+              : `${history.length} 条记录 · 点击选中主 Trace，勾选「对比」设为基线`
+          }
+          right={
+            <IconButton title="刷新历史记录" onClick={onRefreshHistory} disabled={historyLoading}>
+              {historyLoading ? (
+                <Spinner className="h-3 w-3" />
+              ) : (
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 12a9 9 0 11-2.64-6.36M21 3v6h-6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </IconButton>
+          }
+        />
+        {compareDbPath ? (
+          <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded border border-violet-500/40 bg-violet-500/10 px-2 py-1.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <Badge className="border border-violet-400/40 bg-violet-500/20 text-violet-200">对比模式</Badge>
+                <span className="truncate text-[11px] text-violet-100" title={compareDbPath}>
+                  {history.find((h) => h.dbPath === compareDbPath)?.fileName || compareDbPath}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[10px] text-violet-300/70">
+                对比调用：baseline = 对比文件，target = 当前主 Trace
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectCompare(null)}
+              className="shrink-0 rounded border border-violet-400/40 px-1.5 py-0.5 text-[10px] text-violet-200 transition hover:bg-violet-500/20"
+            >
+              清除
+            </button>
+          </div>
+        ) : null}
+        <div className="space-y-1 px-2 pb-4">
+          {historyLoading && history.length === 0 ? (
+            <div className="flex items-center justify-center gap-2 py-6 text-[11px] text-slate-500">
+              <Spinner className="h-3 w-3" /> 正在加载历史记录…
+            </div>
+          ) : null}
+          {!historyLoading && history.length === 0 ? (
+            <EmptyHint>暂无历史 Trace。导入 ETL 或生成示例数据后会出现在这里。</EmptyHint>
+          ) : null}
+          {history.map((item) => {
+            const isMain = mainTrace?.dbPath === item.dbPath;
+            const isCompare = compareDbPath === item.dbPath;
+            return (
+              <div
+                key={item.dbPath}
+                onClick={() => onSelectMain(item)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') onSelectMain(item);
+                }}
+                className={`group cursor-pointer rounded-lg border px-2 py-1.5 transition ${
+                  isMain
+                    ? 'border-sky-500/60 bg-sky-500/10'
+                    : isCompare
+                      ? 'border-violet-500/50 bg-violet-500/5'
+                      : 'border-slate-800 bg-slate-900/40 hover:border-slate-600 hover:bg-slate-800/50'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      {isMain ? (
+                        <Badge className="border border-sky-400/40 bg-sky-500/20 text-sky-200">主 Trace</Badge>
+                      ) : null}
+                      {isCompare ? (
+                        <Badge className="border border-violet-400/40 bg-violet-500/20 text-violet-200">对比基线</Badge>
+                      ) : null}
+                      <span
+                        className={`truncate text-xs font-medium ${isMain ? 'text-sky-100' : 'text-slate-200'}`}
+                        title={item.dbPath}
+                      >
+                        {item.fileName}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500">
+                      <span>{item.summary?.platform || '未知平台'}</span>
+                      <span>· {formatDuration(item.summary?.durationMs)}</span>
+                      <span>· {item.summary?.appName || '未知应用'}</span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-600">修改于 {formatEpoch(item.modifiedMs)}</div>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <label
+                      className="flex cursor-pointer items-center gap-1 text-[10px] text-slate-400 hover:text-violet-200"
+                      onClick={(e) => e.stopPropagation()}
+                      title="设为对比 Trace（基线），AI 可调用 compareTraces"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isCompare}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if (e.target.checked) {
+                            if (isMain) {
+                              notify('info', '当前主 Trace 不能同时设为对比基线，请选择另一条记录');
+                              return;
+                            }
+                            onSelectCompare(item.dbPath);
+                          } else {
+                            onSelectCompare(null);
+                          }
+                        }}
+                        className="h-3 w-3 accent-violet-500"
+                      />
+                      对比
+                    </label>
+                    <button
+                      type="button"
+                      title="删除此历史记录"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteHistory(item);
+                      }}
+                      className="rounded border border-transparent p-0.5 text-slate-500 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300"
+                    >
+                      <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8">
+                        <path
+                          d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {mainTrace ? (
+            <div className="mt-2 px-1 text-[10px] leading-relaxed text-slate-600">
+              主 Trace：{mainTrace.fileName} · 时长 {formatMs(mainTrace.summary?.durationMs)}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
