@@ -66,6 +66,11 @@ pub fn write_parsed_trace(db_path: &str, trace: &ParsedTrace) -> Result<()> {
         for (k, v) in &trace.meta {
             meta.push((k.clone(), v.clone()));
         }
+        // 解析器产生的数据说明（notes）写入 meta，摘要构建时合并进 data_notes。
+        meta.push((
+            "data_notes".into(),
+            serde_json::to_string(&trace.notes).unwrap_or_else(|_| "[]".into()),
+        ));
         for (k, v) in meta {
             stmt.execute(params![k, v])?;
         }

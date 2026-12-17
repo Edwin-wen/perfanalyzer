@@ -135,5 +135,14 @@ export function kindLabel(kind: string): string {
 
 export function platformLabel(platform: string): string {
   if (!platform) return '未知平台';
-  return platform;
+  switch (platform.toLowerCase()) {
+    case 'windows':
+      return 'Windows';
+    case 'macos':
+      return 'macOS';
+    case 'ios':
+      return 'iOS';
+    default:
+      return platform;
+  }
 }

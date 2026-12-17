@@ -78,8 +78,30 @@ pub struct DeviceInfo {
     pub wpr_usable: bool,
     pub wpr_available: bool,
     pub xperf_available: bool,
+    /// macOS 宿主端 xcrun xctrace 是否可用（非 macOS 恒为 false）。
+    #[serde(default)]
+    pub xctrace_available: bool,
     pub supported_extensions: Vec<String>,
     pub notes: String,
+}
+
+/// 可录制目标（macOS 本机 / 已启动的 iOS 模拟器 / 已连接或离线的 iOS 真机）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleTarget {
+    /// 传给 RecordOptions.target_device 的标识：host / sim:<udid> / device:<udid>。
+    pub id: String,
+    pub name: String,
+    /// macos | ios-simulator | ios-device
+    pub kind: String,
+    /// macos | ios
+    pub platform: String,
+    #[serde(default)]
+    pub udid: Option<String>,
+    /// 当前是否可直接录制（离线真机与未启动模拟器为 false）。
+    pub available: bool,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,15 +120,18 @@ pub struct RecordOptions {
     pub target_process_name: Option<String>,
     #[serde(default)]
     pub engine: Option<String>,
-    /// 开始录制后执行的启动命令（可选，Windows 下通过 cmd /c 执行）。
+    /// 开始录制后执行的启动命令（可选，Windows 下通过 cmd /c 执行，macOS 下通过 /bin/sh -c）。
     #[serde(default)]
     pub startup_command: Option<String>,
     /// 定时录制秒数；> 0 时到达时间后后端自动停止录制并发出事件。
     #[serde(default)]
     pub duration_secs: Option<u64>,
-    /// 性能文件（.etl）存放目录；为空时使用应用默认目录。
+    /// 性能文件（.etl / .trace）存放目录；为空时使用应用默认目录。
     #[serde(default)]
     pub output_dir: Option<String>,
+    /// Apple 录制目标：host（本机 macOS）、sim:<udid>（iOS 模拟器）、device:<udid>（iOS 真机）。
+    #[serde(default)]
+    pub target_device: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

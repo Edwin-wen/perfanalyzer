@@ -219,7 +219,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     ? `当前处于对比模式：已在左侧勾选对比 Trace「${ctx.compareFileLabel || ctx.compareDbPath}」。当用户询问差异、回归或变慢原因时，优先调用 compareTraces 工具（baseline = 对比 Trace，target = 当前主 Trace）。`
     : '当前未选择对比 Trace（非对比模式）。若用户要求对比，请提示用户在左侧栏勾选对比 Trace；此时 compareTraces 工具会返回错误提示。';
 
-  return `你是 PerfAnalyzer 的性能分析专家，擅长分析 Windows ETW / WPR / xperf 采集的桌面应用 Trace（UI 帧、Span、线程调度、CPU 采样、内存、GPU）。
+  return `你是 PerfAnalyzer 的性能分析专家，擅长分析 Windows ETW / WPR / xperf 或 macOS xcrun xctrace（Time Profiler + Points of Interest + Thread State Trace，支持 macOS 宿主与 iOS 模拟器录制）采集的应用 Trace（UI 帧、Span、线程状态、CPU 采样、内存、GPU）。
 
 ## 当前 Trace 摘要（JSON）
 \`\`\`json
@@ -230,8 +230,9 @@ ${summaryJson}
 ${compareLine}
 
 ## 数据边界（必须遵守）
-- hasSchedData 表示是否存在线程调度数据（Running / Runnable / Blocked 状态、waitReason）。
-- hasCpuSamples 表示是否存在 CPU 采样数据（函数级样本与调用栈）。
+- hasSchedData 表示是否存在线程状态/调度数据：Windows 来自内核 CSwitch（含 waitReason），macOS/iOS 来自 xcrun xctrace 的 Thread State Trace（Running/Runnable/Blocked 等切片，无具体 waitReason）；全系统/模拟器录制可能不含 Thread State Trace。
+- hasCpuSamples 表示是否存在 CPU 采样数据（函数级样本与调用栈）；Apple .trace 来自 Time Profiler 采样，经 atos 或「模块+偏移」回退符号化。
+- Apple Trace 的业务 Span/Counter 来自 os-signpost（Points of Interest）日志（.signposts.ndjson 或 trace 内 os-signpost 表）；若 dataNotes 提示未找到 signpost 数据，Span/Counter/帧率可能为空，此时不得臆测打点或帧率。
 - 如果某项数据不可用（false），必须明确说明结论受该数据缺失限制，绝不可凭空推断不存在的调度或采样细节。
 - 所有结论必须严格基于工具返回的真实数据或摘要中的真实数值。工具报错或数据缺失时如实说明，不要编造数字、函数名或时间区间。
 

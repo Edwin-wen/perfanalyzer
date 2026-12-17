@@ -228,7 +228,7 @@ export default function RightPanel({
             <p className="max-w-[260px] text-[11px] leading-relaxed text-slate-500">
               {traceReady
                 ? '在中间栏点击「让 AI 做全局体检」或某个锚点的「让 AI 诊断此卡顿」，也可以直接在下方输入问题。AI 会自动调用窗口分析、Span 下钻等工具。'
-                : '先在左侧导入 ETL、生成示例数据，或在历史中选择一条 Trace。'}
+                : '先在左侧导入 Trace、生成示例数据，或在历史中选择一条 Trace。'}
             </p>
           </div>
         ) : null}

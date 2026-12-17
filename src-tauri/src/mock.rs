@@ -313,7 +313,7 @@ pub fn build_mock_trace(target_fps: f64) -> ParsedTrace {
         system_metrics: metrics,
         frame_janks,
         notes: vec![
-            "当前为示例数据（Mock），用于验证界面与 AI 诊断链路；请导入真实 .etl 文件以获得真实归因。".into(),
+            "当前为示例数据（Mock），用于验证界面与 AI 诊断链路；请导入真实 .etl/.trace 文件以获得真实归因。".into(),
         ],
     }
 }

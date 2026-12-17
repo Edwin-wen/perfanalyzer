@@ -4,8 +4,20 @@ export interface DeviceInfo {
   wprUsable: boolean;
   wprAvailable: boolean;
   xperfAvailable: boolean;
+  xctraceAvailable: boolean;
   supportedExtensions: string[];
   notes: string;
+}
+
+/** 可录制目标（macOS 本机 / 已启动的 iOS 模拟器 / iOS 真机）。 */
+export interface AppleTarget {
+  id: string;
+  name: string;
+  kind: 'host' | 'ios-simulator' | 'ios-device' | string;
+  platform: 'macos' | 'ios' | string;
+  udid?: string | null;
+  available: boolean;
+  detail?: string | null;
 }
 
 export interface ProcessInfo {
@@ -13,7 +25,7 @@ export interface ProcessInfo {
   name: string;
 }
 
-export type RecordEngine = 'auto' | 'wpr' | 'xperf';
+export type RecordEngine = 'auto' | 'wpr' | 'xperf' | 'xctrace';
 
 export interface StartRecordResult {
   sessionId: string;

@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! 可选真实录制端到端测试：设置 PA_TEST_CLIENT 指向 profiler_sdk 测试客户端 exe 后执行。
 //! 验证：原生 ETW 双会话录制 -> xperf 合并 -> 解析 PerfMark 业务打点/CSwitch/Sample -> 入库 -> 摘要。
 use perfanalyzer_lib::parser::etw_windows::{parse_etl_files, ParseOptions};

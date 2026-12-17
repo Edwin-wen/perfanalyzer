@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
 import { api, errText } from '../api';
 import type {
+  AppleTarget,
   DeviceInfo,
   HistoryItem,
   ImportProgress,
@@ -93,7 +94,58 @@ export default function LeftPanel(props: LeftPanelProps) {
   } = props;
 
   /* ---------------- device ---------------- */
-  const isWindows = (device?.platform || '').toLowerCase() === 'windows';
+  const platform = (device?.platform || '').toLowerCase();
+  const isWindows = platform === 'windows';
+  const isMacos = platform === 'macos';
+  const platformSupported = isWindows || isMacos;
+
+  /* ---------------- Apple targets (macOS host / iOS simulator / physical iOS) ---------------- */
+  const [appleTargets, setAppleTargets] = useState<AppleTarget[]>([]);
+  const [selectedTargetDevice, setSelectedTargetDevice] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('pa.record.targetDevice') ?? 'host';
+    } catch {
+      return 'host';
+    }
+  });
+  const selectedTarget = appleTargets.find((t) => t.id === selectedTargetDevice) ?? null;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('pa.record.targetDevice', selectedTargetDevice);
+    } catch {
+      // localStorage 不可用时仅本次会话生效
+    }
+  }, [selectedTargetDevice]);
+
+  useEffect(() => {
+    if (!isMacos) {
+      setAppleTargets([]);
+      return;
+    }
+    let disposed = false;
+    void (async () => {
+      try {
+        const list = await api.listAppleTargets();
+        if (disposed) return;
+        const items = Array.isArray(list) ? list : [];
+        setAppleTargets(items);
+        if (items.length > 0) {
+          setSelectedTargetDevice((prev) => {
+            const cur = items.find((t) => t.id === prev);
+            if (cur && cur.available) return prev;
+            const host = items.find((t) => t.id === 'host' && t.available);
+            return host?.id ?? items[0].id;
+          });
+        }
+      } catch (e) {
+        if (!disposed) setProcError(`读取录制目标失败：${errText(e)}`);
+      }
+    })();
+    return () => {
+      disposed = true;
+    };
+  }, [isMacos]);
 
   /* ---------------- processes ---------------- */
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
@@ -118,7 +170,7 @@ export default function LeftPanel(props: LeftPanelProps) {
   }, [processFilterText]);
 
   const loadProcesses = async () => {
-    if (!isWindows) {
+    if (!platformSupported) {
       setProcesses([]);
       return;
     }
@@ -136,7 +188,7 @@ export default function LeftPanel(props: LeftPanelProps) {
 
   useEffect(() => {
     if (!device) return;
-    if (isWindows) void loadProcesses();
+    if (platformSupported) void loadProcesses();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [device?.platform]);
 
@@ -213,7 +265,7 @@ export default function LeftPanel(props: LeftPanelProps) {
           setRecState('idle');
           setSessionStartedAt(null);
           setAutoStopAt(null);
-          notify('success', `定时录制已自动停止（${formatDuration(res.durationMs)}），已生成 ETL`);
+          notify('success', `定时录制已自动停止（${formatDuration(res.durationMs)}），已生成录制文件`);
         });
         if (disposed) {
           stopUn();
@@ -253,7 +305,11 @@ export default function LeftPanel(props: LeftPanelProps) {
   }, [recState, sessionStartedAt]);
 
   const engineUsable = (e: RecordEngine): boolean => {
-    if (!device || !isWindows) return false;
+    if (!device || !platformSupported) return false;
+    if (isMacos) {
+      if (e === 'wpr' || e === 'xperf') return false;
+      return !!device.xctraceAvailable;
+    }
     if (e === 'auto') return device.wprUsable || device.xperfAvailable;
     if (e === 'wpr') return device.wprUsable;
     return device.xperfAvailable;
@@ -286,6 +342,7 @@ export default function LeftPanel(props: LeftPanelProps) {
         startupCommand: command || null,
         durationSecs: durationSecs > 0 ? durationSecs : null,
         outputDir: targetDir || null,
+        targetDevice: isMacos ? selectedTargetDevice : null,
       });
       setActiveEngine(res.engine);
       setOutputPath(res.outputPath);
@@ -364,7 +421,7 @@ export default function LeftPanel(props: LeftPanelProps) {
   const runImport = async (filePathOverride?: string) => {
     const filePath = (filePathOverride ?? importFilePath).trim();
     if (!filePath) {
-      notify('error', '请先选择或拖入一个 .etl 文件');
+      notify('error', `请先选择或拖入一个 ${isMacos ? '.trace 录制包' : '.etl 文件'}`);
       return;
     }
     if (importing) return;
@@ -403,11 +460,17 @@ export default function LeftPanel(props: LeftPanelProps) {
 
   const pickEtl = async () => {
     try {
-      const selected = await open({
-        multiple: false,
-        directory: false,
-        filters: [{ name: 'Windows ETW', extensions: ['etl'] }],
-      });
+      const selected = isMacos
+        ? await open({
+            multiple: false,
+            directory: true,
+            title: '选择 .trace 录制包（目录）',
+          })
+        : await open({
+            multiple: false,
+            directory: false,
+            filters: [{ name: 'Windows ETW', extensions: ['etl'] }],
+          });
       if (typeof selected === 'string' && selected) {
         setImportFilePath(selected);
         setImportError(null);
@@ -447,12 +510,24 @@ export default function LeftPanel(props: LeftPanelProps) {
 
   useEffect(() => {
     if (!droppedPath) return;
-    if (/\.etl$/i.test(droppedPath)) {
-      setImportFilePath(droppedPath);
-      setImportError(null);
-      notify('info', '已接收拖入的 ETL 文件，点击「导入并分析」开始解析');
+    if (/\.etl\/?$/i.test(droppedPath)) {
+      if (!isWindows) {
+        notify('error', 'Windows .etl 解析仅在 Windows 宿主端支持；macOS 请拖入 .trace 录制包');
+      } else {
+        setImportFilePath(droppedPath.replace(/\/+$/, ''));
+        setImportError(null);
+        notify('info', '已接收拖入的 ETL 文件，点击「导入并分析」开始解析');
+      }
+    } else if (/\.trace\/?$/i.test(droppedPath)) {
+      if (!isMacos) {
+        notify('error', 'Apple .trace 解析仅在 macOS 宿主端支持');
+      } else {
+        setImportFilePath(droppedPath.replace(/\/+$/, ''));
+        setImportError(null);
+        notify('info', '已接收拖入的 .trace 录制包，点击「导入并分析」开始解析');
+      }
     } else {
-      notify('error', '仅支持拖入 .etl 文件');
+      notify('error', `仅支持拖入 ${isMacos ? '.trace 录制包' : '.etl 文件'}`);
     }
     onDroppedConsumed();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -510,42 +585,69 @@ export default function LeftPanel(props: LeftPanelProps) {
                   <Badge className="border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
                     Windows ETL 录制已启用
                   </Badge>
+                ) : isMacos ? (
+                  <Badge
+                    className={
+                      device.xctraceAvailable
+                        ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border border-amber-500/30 bg-amber-500/10 text-amber-300'
+                    }
+                  >
+                    {device.xctraceAvailable ? 'xctrace 录制已启用' : 'xctrace 不可用'}
+                  </Badge>
                 ) : (
                   <Badge className="border border-slate-700 bg-slate-800 text-slate-400">平台受限</Badge>
                 )}
-                <Badge
-                  className={
-                    device.isAdmin
-                      ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                      : 'border border-slate-700 bg-slate-800 text-slate-400'
-                  }
-                  title="录制 ETW 通常需要管理员权限"
-                >
-                  {device.isAdmin ? '管理员' : '非管理员'}
-                </Badge>
+                {isWindows ? (
+                  <Badge
+                    className={
+                      device.isAdmin
+                        ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border border-slate-700 bg-slate-800 text-slate-400'
+                    }
+                    title="录制 ETW 通常需要管理员权限"
+                  >
+                    {device.isAdmin ? '管理员' : '非管理员'}
+                  </Badge>
+                ) : null}
               </div>
-              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
-                  <span className="text-slate-500">WPR</span>
-                  <span className={device.wprUsable ? 'text-emerald-300' : device.wprAvailable ? 'text-amber-300' : 'text-rose-300'}>
-                    {device.wprUsable ? '可用' : device.wprAvailable ? '存在但不可用' : '不可用'}
-                  </span>
+              {isWindows ? (
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+                    <span className="text-slate-500">WPR</span>
+                    <span className={device.wprUsable ? 'text-emerald-300' : device.wprAvailable ? 'text-amber-300' : 'text-rose-300'}>
+                      {device.wprUsable ? '可用' : device.wprAvailable ? '存在但不可用' : '不可用'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+                    <span className="text-slate-500">xperf</span>
+                    <span className={device.xperfAvailable ? 'text-emerald-300' : 'text-rose-300'}>
+                      {device.xperfAvailable ? '可用' : '不可用'}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
-                  <span className="text-slate-500">xperf</span>
-                  <span className={device.xperfAvailable ? 'text-emerald-300' : 'text-rose-300'}>
-                    {device.xperfAvailable ? '可用' : '不可用'}
-                  </span>
+              ) : isMacos ? (
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+                    <span className="text-slate-500">xctrace</span>
+                    <span className={device.xctraceAvailable ? 'text-emerald-300' : 'text-rose-300'}>
+                      {device.xctraceAvailable ? '可用' : '不可用'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+                    <span className="text-slate-500">符号化</span>
+                    <span className="text-slate-300">atos</span>
+                  </div>
                 </div>
-              </div>
+              ) : null}
               {device.supportedExtensions?.length > 0 ? (
                 <div className="text-[10px] text-slate-500">
                   支持格式：{device.supportedExtensions.map((e) => `.${e.replace(/^\./, '')}`).join(' ')}
                 </div>
               ) : null}
-              {!isWindows ? (
+              {!platformSupported ? (
                 <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-relaxed text-amber-200">
-                  当前仅支持 Windows ETL 录制与导入；其他平台已禁用录制能力。你仍可点击「生成示例数据」体验分析流程。
+                  当前平台暂不支持录制与解析：Windows 支持 .etl（ETW），macOS 支持 .trace（xcrun xctrace）。你仍可点击「生成示例数据」体验分析流程。
                 </div>
               ) : null}
               {device.notes ? (
@@ -567,10 +669,12 @@ export default function LeftPanel(props: LeftPanelProps) {
               ? `进程过滤：${activeProcessFilters.join('；')}`
               : selectedProcess
                 ? `已选：${selectedProcess.name} (PID ${selectedProcess.pid})`
-                : '未指定进程（全系统录制）'
+                : isMacos
+                  ? '未指定进程（全系统录制）'
+                  : '未指定进程（全系统录制）'
           }
           right={
-            <IconButton title="刷新进程列表" onClick={() => void loadProcesses()} disabled={procLoading || !isWindows}>
+            <IconButton title="刷新进程列表" onClick={() => void loadProcesses()} disabled={procLoading || !platformSupported}>
               {procLoading ? (
                 <Spinner className="h-3 w-3" />
               ) : (
@@ -582,8 +686,8 @@ export default function LeftPanel(props: LeftPanelProps) {
           }
         />
         <div className="space-y-2 px-3 pb-3">
-          {!isWindows ? (
-            <EmptyHint>非 Windows 平台，进程枚举不可用。</EmptyHint>
+          {!platformSupported ? (
+            <EmptyHint>当前平台不支持进程枚举。</EmptyHint>
           ) : (
             <>
               <input
@@ -607,7 +711,9 @@ export default function LeftPanel(props: LeftPanelProps) {
                       : 'text-slate-400 hover:bg-slate-800/60'
                   }`}
                 >
-                  <span>不指定进程（全系统录制）</span>
+                  <span>
+                    {isMacos ? '不指定进程（全系统录制 / 模拟器请选宿主进程）' : '不指定进程（全系统录制）'}
+                  </span>
                   {selectedPid == null ? <span className="text-sky-400">●</span> : null}
                 </button>
                 {filteredProcesses.map((p) => (
@@ -669,7 +775,7 @@ export default function LeftPanel(props: LeftPanelProps) {
       <div className="border-b border-slate-800/80">
         <SectionTitle
           title="实时录制"
-          subtitle="可执行启动命令并定时录制，停止后生成 .etl 导入"
+          subtitle={isMacos ? 'xcrun xctrace 录制 .trace，并可执行启动命令与定时录制' : '可执行启动命令并定时录制，停止后生成 .etl 导入'}
         />
         <div className="space-y-2 px-3 pb-3">
           <div className="flex items-center gap-2">
@@ -683,11 +789,55 @@ export default function LeftPanel(props: LeftPanelProps) {
               disabled={recState !== 'idle'}
               className="flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-500/70 disabled:opacity-50"
             >
-              <option value="auto">自动（auto）</option>
-              <option value="wpr">WPR</option>
-              <option value="xperf">xperf</option>
+              {isMacos ? (
+                <>
+                  <option value="auto">xctrace（Time Profiler + POI）</option>
+                  <option value="xctrace">xctrace</option>
+                </>
+              ) : (
+                <>
+                  <option value="auto">自动（auto）</option>
+                  <option value="wpr">WPR</option>
+                  <option value="xperf">xperf</option>
+                </>
+              )}
             </select>
           </div>
+
+          {isMacos ? (
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-500" htmlFor="record-target-device">
+                录制目标
+              </label>
+              <select
+                id="record-target-device"
+                value={selectedTargetDevice}
+                onChange={(e) => setSelectedTargetDevice(e.target.value)}
+                disabled={recState !== 'idle' || appleTargets.length === 0}
+                className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-500/70 disabled:opacity-50"
+              >
+                {appleTargets.length === 0 ? <option value="host">本机 macOS（host）</option> : null}
+                {appleTargets.map((t) => (
+                  <option key={t.id} value={t.id} disabled={!t.available}>
+                    {t.name}
+                    {!t.available ? '（不可用）' : ''}
+                  </option>
+                ))}
+              </select>
+              {selectedTarget?.detail ? (
+                <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{selectedTarget.detail}</p>
+              ) : (
+                <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                  选择本机 macOS 或已启动的 iOS 模拟器；模拟器录制使用宿主 all-processes + simctl 日志，请从上方进程列表选中模拟器内 App 的宿主进程。物理设备需连接并配对（当前功能未验证）。
+                </p>
+              )}
+              {selectedTarget && !selectedTarget.available ? (
+                <div className="mt-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">
+                  该目标当前不可用：{selectedTarget.detail || '设备离线或未连接'}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <div>
             <label className="mb-1 block text-[11px] text-slate-500" htmlFor="record-startup-command">
@@ -698,13 +848,19 @@ export default function LeftPanel(props: LeftPanelProps) {
               value={startupCommand}
               onChange={(e) => setStartupCommand(e.target.value)}
               disabled={recState !== 'idle'}
-              placeholder='例如："C:\Program Files\App\app.exe" --arg'
+              placeholder={
+                isMacos
+                  ? '例如：/tmp/perfmark_apple_client 或 xcrun simctl launch booted com.example.app'
+                  : '例如："C:\Program Files\App\app.exe" --arg'
+              }
               autoComplete="off"
               spellCheck={false}
               className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70 disabled:opacity-50"
             />
             <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
-              点击「开始录制」后执行该命令；支持带参数与引号的完整命令行，留空则只录制系统事件。
+              {isMacos
+                ? '宿主目标：由 xctrace --launch -- 直接托管启动（简单路径命令自动 exec）；模拟器/真机目标：通过 /bin/sh -c 执行该命令。留空则按所选目标录制（宿主无目标时全系统）。'
+                : '点击「开始录制」后执行该命令；支持带参数与引号的完整命令行，留空则只录制系统事件。'}
             </p>
           </div>
 
@@ -751,21 +907,23 @@ export default function LeftPanel(props: LeftPanelProps) {
               </button>
             </div>
             <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
-              录制的 .etl 性能文件将保存在此目录；留空使用应用默认目录，支持绝对路径。
+              录制的 {isMacos ? '.trace 录制包（及同名 .signposts.ndjson / record.json）' : '.etl 性能文件'}将保存在此目录；留空使用应用默认目录，支持绝对路径。
             </p>
           </div>
 
-          {!isWindows ? (
+          {!platformSupported ? (
             <div className="rounded border border-slate-800 bg-slate-900/60 px-2 py-1.5 text-[11px] text-slate-500">
               当前平台不支持录制，按钮已禁用。
             </div>
           ) : device && !engineUsable(engine) ? (
             <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">
-              {engine === 'wpr'
-                ? 'WPR 不可用（可能需要管理员权限或 Windows 版本不支持）。'
-                : engine === 'xperf'
-                  ? 'xperf 不可用（请安装 Windows Performance Toolkit）。'
-                  : 'WPR 与 xperf 均不可用，无法录制。'}
+              {isMacos
+                ? 'xcrun xctrace 不可用（请安装 Xcode 或 Command Line Tools）。'
+                : engine === 'wpr'
+                  ? 'WPR 不可用（可能需要管理员权限或 Windows 版本不支持）。'
+                  : engine === 'xperf'
+                    ? 'xperf 不可用（请安装 Windows Performance Toolkit）。'
+                    : 'WPR 与 xperf 均不可用，无法录制。'}
             </div>
           ) : null}
 
@@ -807,7 +965,7 @@ export default function LeftPanel(props: LeftPanelProps) {
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
                 </span>
                 {recState === 'stopping' || (remainingSec != null && remainingSec <= 0)
-                  ? '正在停止并生成 ETL…'
+                  ? `正在停止并生成 ${isMacos ? '.trace' : 'ETL'}…`
                   : '录制中'}
               </span>
               <span className="flex items-baseline gap-2 font-mono text-rose-100">
@@ -844,7 +1002,7 @@ export default function LeftPanel(props: LeftPanelProps) {
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {importing ? <Spinner className="h-3 w-3" /> : null}
-                导入此 ETL
+                {isMacos ? '导入此 Trace' : '导入此 ETL'}
               </button>
             </div>
           ) : null}
@@ -859,13 +1017,16 @@ export default function LeftPanel(props: LeftPanelProps) {
 
       {/* ---------- Import ---------- */}
       <div className="border-b border-slate-800/80">
-        <SectionTitle title="导入 Trace" subtitle="选择或拖入 .etl，配置符号目录与目标帧率" />
+        <SectionTitle
+          title="导入 Trace"
+          subtitle={isMacos ? '选择或拖入 .trace 录制包，配置目标帧率' : '选择或拖入 .etl，配置符号目录与目标帧率'}
+        />
         <div className="space-y-2 px-3 pb-3">
           <div className="flex items-center gap-1.5">
             <input
               value={importFilePath}
               onChange={(e) => setImportFilePath(e.target.value)}
-              placeholder=".etl 文件路径（也可拖入窗口）"
+              placeholder={isMacos ? '.trace 录制包路径（目录，也可拖入窗口）' : '.etl 文件路径（也可拖入窗口）'}
               className="min-w-0 flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
             />
             <button
@@ -873,10 +1034,16 @@ export default function LeftPanel(props: LeftPanelProps) {
               onClick={() => void pickEtl()}
               className="shrink-0 rounded border border-slate-700 bg-slate-800/70 px-2 py-1.5 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white"
             >
-              选择文件
+              {isMacos ? '选择目录' : '选择文件'}
             </button>
           </div>
 
+          {isMacos ? (
+            <div className="rounded border border-slate-800 bg-slate-900/40 px-2 py-1.5 text-[10px] leading-relaxed text-slate-500">
+              macOS 使用 xcrun xctrace 导出 Time Profiler / Thread State Trace 并调用 atos 符号化，
+              无需 PDB 目录；二进制缺失时回退为「模块+偏移」。
+            </div>
+          ) : (
           <div>
             <div className="mb-1 flex items-center justify-between">
               <label className="text-[11px] text-slate-500" htmlFor="pdb-paths">
@@ -899,6 +1066,7 @@ export default function LeftPanel(props: LeftPanelProps) {
               className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
             />
           </div>
+          )}
 
           <div className="flex items-center gap-2">
             <label className="w-14 shrink-0 text-[11px] text-slate-500" htmlFor="target-fps">
@@ -1015,7 +1183,7 @@ export default function LeftPanel(props: LeftPanelProps) {
             </div>
           ) : null}
           {!historyLoading && history.length === 0 ? (
-            <EmptyHint>暂无历史 Trace。导入 ETL 或生成示例数据后会出现在这里。</EmptyHint>
+            <EmptyHint>暂无历史 Trace。导入 Trace 或生成示例数据后会出现在这里。</EmptyHint>
           ) : null}
           {history.map((item) => {
             const isMain = mainTrace?.dbPath === item.dbPath;

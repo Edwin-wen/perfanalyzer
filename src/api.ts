@@ -1,5 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
+  AppleTarget,
   DeviceInfo,
   HistoryItem,
   ImportProgress,
@@ -19,8 +20,10 @@ export interface StartRecordOptions {
   startupCommand?: string | null;
   /** 定时录制秒数；> 0 时后端到点自动停止并发出事件。 */
   durationSecs?: number | null;
-  /** 性能文件（.etl）存放目录；为空时使用应用默认目录。 */
+  /** 性能文件（.etl / .trace）存放目录；为空时使用应用默认目录。 */
   outputDir?: string | null;
+  /** Apple 录制目标：host / sim:<udid> / device:<udid>；其他平台可忽略。 */
+  targetDevice?: string | null;
 }
 
 export interface ImportTraceRequest {
@@ -43,6 +46,8 @@ export const api = {
   getDeviceInfo: () => invoke<DeviceInfo>('get_device_info'),
 
   listProcesses: () => invoke<ProcessInfo[]>('list_processes'),
+
+  listAppleTargets: () => invoke<AppleTarget[]>('list_apple_targets'),
 
   startRecord: (options: StartRecordOptions) => invoke<StartRecordResult>('start_record', { options }),
 

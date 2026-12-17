@@ -2719,6 +2719,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "duckdb",
+ "quick-xml",
  "regex",
  "serde",
  "serde_json",

@@ -3,7 +3,7 @@ pub mod parser;
 pub mod recorder;
 pub mod storage;
 
-use crate::recorder::windows as winrec;
+use crate::recorder as platform_rec;
 use crate::storage::db;
 use crate::storage::models::*;
 use crate::storage::queries;
@@ -14,7 +14,7 @@ use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
 
 pub struct AppState {
-    pub active_recording: Arc<Mutex<Option<winrec::ActiveRecording>>>,
+    pub active_recording: Arc<Mutex<Option<platform_rec::ActiveRecording>>>,
     pub history_dir: PathBuf,
 }
 
@@ -29,12 +29,18 @@ fn now_ms() -> i64 {
 
 #[tauri::command]
 fn get_device_info() -> DeviceInfo {
-    winrec::get_device_info()
+    platform_rec::get_device_info()
 }
 
 #[tauri::command]
 fn list_processes() -> Vec<ProcessEntry> {
-    winrec::list_processes()
+    platform_rec::list_processes()
+}
+
+/// 列出可录制目标（macOS 本机 / iOS 模拟器 / iOS 真机）；非 macOS 平台返回空列表。
+#[tauri::command]
+fn list_apple_targets() -> Vec<AppleTarget> {
+    platform_rec::list_apple_targets()
 }
 
 /// 在录制开始后执行用户提供的启动命令（Windows 下交给 cmd.exe 解析整条命令行）。
@@ -64,9 +70,32 @@ fn launch_startup_command(command: &str) -> std::result::Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn launch_startup_command(command: &str) -> std::result::Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg(command);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动命令执行失败：{e}"))?;
+    // 短暂等待以捕获“命令不存在 / 立即失败”等错误，避免录到一段无效 Trace。
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    match child.try_wait() {
+        Ok(Some(status)) if !status.success() => Err(format!(
+            "启动命令执行失败（退出码 {}），请检查命令是否正确：{}",
+            status.code().unwrap_or(-1),
+            command
+        )),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn launch_startup_command(_command: &str) -> std::result::Result<(), String> {
-    Err("当前版本仅支持在 Windows 上执行启动命令。".into())
+    Err("当前版本仅支持在 Windows / macOS 上执行启动命令。".into())
 }
 
 #[tauri::command]
@@ -76,7 +105,7 @@ fn start_record(
     options: RecordOptions,
 ) -> std::result::Result<RecordStart, String> {
     let mut guard = state.active_recording.lock().map_err(|e| e.to_string())?;
-    if guard.is_some() || winrec::is_recording_active() {
+    if guard.is_some() || platform_rec::is_recording_active() {
         return Err("已有录制会话正在进行，请先停止或取消当前会话。".into());
     }
     let startup_command = options
@@ -95,7 +124,8 @@ fn start_record(
         Some(dir) => {
             let path = PathBuf::from(dir);
             if !path.is_absolute() {
-                return Err("性能文件存放目录需为绝对路径，例如 D:\\perf\\etl。".into());
+                let example = if cfg!(windows) { "D:\\perf\\etl" } else { "/tmp/perf" };
+                return Err(format!("性能文件存放目录需为绝对路径，例如 {example}。"));
             }
             path
         }
@@ -104,30 +134,23 @@ fn start_record(
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         return Err(format!("无法创建性能文件存放目录 {}：{e}", out_dir.display()));
     }
-    let start = winrec::start_record(&out_dir, &options).map_err(|e| e.to_string())?;
-    let base = PathBuf::from(&start.output_path);
-    let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("trace");
-    let user_etl = base.with_file_name(format!("{stem}.user.etl"));
-    let merged_etl = base.with_file_name(format!("{stem}.merged.etl"));
-    *guard = Some(winrec::ActiveRecording {
-        session_id: start.session_id.clone(),
-        started_at_ms: start.started_at_ms,
-        kernel_etl: base,
-        user_etl,
-        merged_etl: Some(merged_etl),
-    });
+    let start = platform_rec::start_record(&out_dir, &options).map_err(|e| e.to_string())?;
+    *guard = Some(platform_rec::active_from_start(&start));
 
     // 录制已开始后再执行启动命令，确保能录到应用启动阶段的事件；
     // 定时录制的倒计时也从命令真正启动的时刻开始计算。
+    // macOS 宿主 --launch 由 xctrace 托管启动（startup_command_handled=true），此处不再重复执行。
     let launch_moment = std::time::Instant::now();
     if let Some(command) = startup_command.as_deref() {
-        if let Err(e) = launch_startup_command(command) {
-            if let Some(active) = guard.take() {
-                let _ = winrec::stop_record(&active);
-            } else {
-                winrec::cancel_record();
+        if !platform_rec::startup_command_handled(&options) {
+            if let Err(e) = launch_startup_command(command) {
+                if let Some(active) = guard.take() {
+                    let _ = platform_rec::stop_record(&active);
+                } else {
+                    platform_rec::cancel_record();
+                }
+                return Err(e);
             }
-            return Err(e);
         }
     }
 
@@ -146,7 +169,7 @@ fn start_record(
                 // 已被手动停止或取消
                 return;
             };
-            match winrec::stop_record(&active) {
+            match platform_rec::stop_record(&active) {
                 Ok(stop) => {
                     let _ = app_handle.emit("record-auto-stopped", stop);
                 }
@@ -170,13 +193,13 @@ fn stop_record(state: State<AppState>) -> std::result::Result<RecordStop, String
     let Some(active) = active else {
         return Err("当前没有正在进行的录制会话。".into());
     };
-    winrec::stop_record(&active).map_err(|e| e.to_string())
+    platform_rec::stop_record(&active).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn cancel_record(state: State<AppState>) -> std::result::Result<(), String> {
     let mut guard = state.active_recording.lock().map_err(|e| e.to_string())?;
-    winrec::cancel_record();
+    platform_rec::cancel_record();
     *guard = None;
     Ok(())
 }
@@ -196,7 +219,7 @@ fn import_trace(
             message: message.to_string(),
         });
     };
-    progress("prepare", 0.02, "准备解析 ETL 文件...");
+    progress("prepare", 0.02, "准备解析 Trace 文件...");
     let source = PathBuf::from(&request.file_path);
     if !source.exists() {
         return Err(format!("找不到文件: {}", request.file_path));
@@ -206,36 +229,75 @@ fn import_trace(
         .and_then(|e| e.to_str())
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
-    if ext != "etl" {
-        return Err(format!(
-            "当前仅支持 Windows .etl 文件（其他平台暂未启用），收到扩展名: .{ext}"
-        ));
-    }
-    let mut parts = crate::parser::etw_windows::discover_etl_parts(&source);
-    // 若用户选择的是本次录制产生的 kernel/user ETL，优先使用已合并的 merged.etl，避免重复解析。
-    let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let base_stem = stem.strip_suffix(".user").unwrap_or(stem);
-    let merged_candidate = source.with_file_name(format!("{base_stem}.merged.etl"));
-    if merged_candidate.exists() && base_stem.starts_with("rec-") {
-        parts = vec![merged_candidate];
-    }
 
-    let opts = crate::parser::etw_windows::ParseOptions {
-        pdb_search_paths: request.pdb_search_paths.clone(),
-        target_fps: request.target_fps,
-        target_pid: request.target_pid,
-        process_name_patterns: request.process_name_patterns.clone(),
-    };
-    let mut parsed = crate::parser::etw_windows::parse_etl_files(&parts, &opts, |stage, pct, msg| {
-        let scaled = match stage {
+    let scale = |stage: &str, pct: f64| -> f64 {
+        match stage {
             "parsing" => 0.02 + pct * 0.6,
             "symbolizing" => 0.40 + pct * 0.5,
             "finalizing" => 0.85 + pct * 0.1,
             _ => pct,
-        };
-        progress(stage, scaled.clamp(0.0, 0.95), msg);
-    })
-    .map_err(|e| e.to_string())?;
+        }
+    };
+    let mut parsed = match ext.as_str() {
+        "etl" => {
+            #[cfg(windows)]
+            {
+                let mut parts = crate::parser::etw_windows::discover_etl_parts(&source);
+                // 若用户选择的是本次录制产生的 kernel/user ETL，优先使用已合并的 merged.etl，避免重复解析。
+                let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let base_stem = stem.strip_suffix(".user").unwrap_or(stem);
+                let merged_candidate = source.with_file_name(format!("{base_stem}.merged.etl"));
+                if merged_candidate.exists() && base_stem.starts_with("rec-") {
+                    parts = vec![merged_candidate];
+                }
+                let opts = crate::parser::etw_windows::ParseOptions {
+                    pdb_search_paths: request.pdb_search_paths.clone(),
+                    target_fps: request.target_fps,
+                    target_pid: request.target_pid,
+                    process_name_patterns: request.process_name_patterns.clone(),
+                };
+                crate::parser::etw_windows::parse_etl_files(&parts, &opts, |stage, pct, msg| {
+                    progress(stage, scale(stage, pct).clamp(0.0, 0.95), msg);
+                })
+                .map_err(|e| e.to_string())?
+            }
+            #[cfg(not(windows))]
+            {
+                return Err("Windows .etl 解析仅在 Windows 宿主端支持；macOS 请导入 .trace 录制包。".into());
+            }
+        }
+        "trace" => {
+            #[cfg(target_os = "macos")]
+            {
+                let opts = crate::parser::xctrace::ParseOptions {
+                    target_fps: request.target_fps,
+                    target_pid: request.target_pid,
+                    process_name_patterns: request.process_name_patterns.clone(),
+                    signpost_log: None,
+                };
+                crate::parser::xctrace::parse_trace(&source, &opts, |stage, pct, msg| {
+                    progress(stage, scale(stage, pct).clamp(0.0, 0.95), msg);
+                })
+                .map_err(|e| e.to_string())?
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return Err("Apple .trace 录制包仅在 macOS 宿主端支持解析（依赖 xcrun xctrace 与 atos）。".into());
+            }
+        }
+        _ => {
+            let supported = if cfg!(windows) {
+                "Windows .etl"
+            } else if cfg!(target_os = "macos") {
+                "macOS .trace"
+            } else {
+                "无"
+            };
+            return Err(format!(
+                "不支持的文件类型 .{ext}；当前平台支持：{supported}。"
+            ));
+        }
+    };
 
     parsed.source_file = request.file_path.clone();
     let ts = now_ms();
@@ -401,6 +463,7 @@ pub fn run() {
             start_record,
             stop_record,
             cancel_record,
+            list_apple_targets,
             import_trace,
             build_mock_trace,
             get_trace_summary,
@@ -416,6 +479,29 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod startup_command_tests_mac {
+    use super::launch_startup_command;
+
+    #[test]
+    fn quick_failure_is_reported() {
+        let err = launch_startup_command("exit 7").unwrap_err();
+        assert!(err.contains("退出码 7"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn command_is_executed_via_sh() {
+        let path = std::env::temp_dir().join(format!("pa_sh_test_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let command = format!("echo ok > \"{}\"", path.display());
+        launch_startup_command(&command).expect("command should launch");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(content.trim(), "ok");
+    }
 }
 
 #[cfg(all(test, windows))]

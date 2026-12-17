@@ -223,14 +223,14 @@ export default function CenterPanel({
         <div>
           <h2 className="text-base font-semibold text-slate-200">尚未选择 Trace</h2>
           <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-500">
-            在左侧选择一条历史 Trace，或导入本地 <span className="font-mono text-slate-400">.etl</span> 文件；
+            在左侧选择一条历史 Trace，或导入本地 <span className="font-mono text-slate-400">.etl</span> / <span className="font-mono text-slate-400">.trace</span> 文件；
             没有录制环境时也可以点击「生成示例数据」直接体验完整的 AI 诊断流程。
           </p>
         </div>
         <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-500">
           <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-3 py-2">
             <div className="font-medium text-slate-300">① 导入 / 生成</div>
-            <div className="mt-0.5">ETL 解析入库</div>
+            <div className="mt-0.5">Trace 解析入库</div>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-3 py-2">
             <div className="font-medium text-slate-300">② 查看健康摘要</div>

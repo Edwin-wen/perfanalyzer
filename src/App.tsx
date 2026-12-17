@@ -540,9 +540,9 @@ export default function App() {
           } else if (payload.type === 'drop') {
             setDragging(false);
             const paths = payload.paths || [];
-            const etl = paths.find((p) => /\.etl$/i.test(p));
-            if (etl) {
-              setDroppedPath(etl);
+            const trace = paths.find((p) => /\.(etl|trace)\/?$/i.test(p));
+            if (trace) {
+              setDroppedPath(trace);
             } else if (paths.length > 0) {
               setDroppedPath(paths[0]);
             }
@@ -958,7 +958,7 @@ export default function App() {
           </div>
           <div className="min-w-0 leading-tight">
             <div className="truncate text-sm font-semibold tracking-tight text-slate-100">PerfAnalyzer</div>
-            <div className="truncate text-[9px] text-slate-500">Windows ETW · 性能诊断工作台</div>
+            <div className="truncate text-[9px] text-slate-500">Windows ETW / macOS xctrace · 性能诊断工作台</div>
           </div>
         </div>
         <div className="flex min-w-0 flex-1 items-center justify-center gap-2 text-[11px] text-slate-400">
@@ -1108,8 +1108,8 @@ export default function App() {
       {dragging ? (
         <div className="drop-overlay pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-sky-950/60 backdrop-blur-sm">
           <div className="rounded-2xl border-2 border-dashed border-sky-400/70 bg-slate-900/80 px-10 py-8 text-center shadow-2xl">
-            <div className="text-sm font-medium text-sky-200">松开鼠标以载入 ETL 文件</div>
-            <div className="mt-1 text-[11px] text-slate-400">支持 Windows ETW .etl 文件</div>
+            <div className="text-sm font-medium text-sky-200">松开鼠标以载入 Trace 文件</div>
+            <div className="mt-1 text-[11px] text-slate-400">支持 Windows .etl 与 macOS .trace 录制包</div>
           </div>
         </div>
       ) : null}

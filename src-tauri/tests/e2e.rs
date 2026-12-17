@@ -1,9 +1,12 @@
 //! 后端端到端测试：Mock 数据闭环、真实 ETL 解析（可选环境变量 PA_TEST_ETL）、5 个只读查询与 8KB 裁剪。
 use perfanalyzer_lib::mock::build_and_store_mock;
-use perfanalyzer_lib::parser::etw_windows::{discover_etl_parts, parse_etl_files, ParseOptions};
 use perfanalyzer_lib::storage::models::ImportResult;
-use perfanalyzer_lib::storage::{db, queries};
+use perfanalyzer_lib::storage::queries;
+#[cfg(windows)]
+use perfanalyzer_lib::storage::db;
 use std::path::PathBuf;
+#[cfg(windows)]
+use perfanalyzer_lib::parser::etw_windows::{discover_etl_parts, parse_etl_files, ParseOptions};
 
 fn temp_db(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join("perfanalyzer_tests");
@@ -84,6 +87,7 @@ fn mock_summary_8kb_clamp() {
 }
 
 /// 可选真实 ETL 端到端测试：设置环境变量 PA_TEST_ETL 指向一个 ETL 文件后执行。
+#[cfg(windows)]
 #[test]
 fn optional_real_etl_parse() {
     let Ok(etl) = std::env::var("PA_TEST_ETL") else {

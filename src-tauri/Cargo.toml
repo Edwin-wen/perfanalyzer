@@ -26,6 +26,7 @@ thiserror = "2"
 anyhow = "1"
 chrono = "0.4"
 regex = "1"
+quick-xml = "0.42"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

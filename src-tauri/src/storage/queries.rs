@@ -75,13 +75,27 @@ pub fn build_summary(conn: &Connection, db_path: &str) -> Result<TraceSummary> {
 
     let mut data_notes = Vec::new();
     if !has_sched_data {
-        data_notes.push("未采集到线程调度（CSwitch）数据：无法计算 cpu_time_ms / wait_time_ms，也无法区分 Running/Runnable/Blocked。".into());
+        if platform == "macos" || platform == "ios" {
+            data_notes.push("未采集到线程状态数据（xctrace Thread State Trace）：无法计算 cpu_time_ms / wait_time_ms，也无法区分 Running/Runnable/Blocked。".into());
+        } else {
+            data_notes.push("未采集到线程调度（CSwitch）数据：无法计算 cpu_time_ms / wait_time_ms，也无法区分 Running/Runnable/Blocked。".into());
+        }
     }
     if !has_cpu_samples {
         data_notes.push("未采集到 CPU 采样调用栈数据：无法定位未插桩函数热点。".into());
     }
     if avg_fps.is_none() {
         data_notes.push("未找到 Render/PresentFrame 帧打点：FPS 与卡顿帧为空。".into());
+    }
+    // 合并解析器写入的说明（去重）
+    if let Some(raw) = meta_get("data_notes") {
+        if let Ok(notes) = serde_json::from_str::<Vec<String>>(&raw) {
+            for n in notes {
+                if !n.trim().is_empty() && !data_notes.contains(&n) {
+                    data_notes.push(n);
+                }
+            }
+        }
     }
 
     Ok(TraceSummary {

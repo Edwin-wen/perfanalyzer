@@ -112,6 +112,7 @@ pub fn get_device_info() -> DeviceInfo {
         wpr_usable: admin && wpr,
         wpr_available: wpr,
         xperf_available: xperf,
+        xctrace_available: false,
         supported_extensions: vec!["etl".into()],
         notes: if admin {
             "Windows ETW 已就绪：使用原生 Kernel Logger + PerfMark 用户会话录制，自动合并 ETL。".into()
@@ -325,6 +326,31 @@ pub struct ActiveRecording {
     pub kernel_etl: PathBuf,
     pub user_etl: PathBuf,
     pub merged_etl: Option<PathBuf>,
+}
+
+/// 从 start_record 的结果重建活动录制句柄（由平台门面暴露给 lib.rs）。
+pub fn active_from_start(start: &RecordStart) -> ActiveRecording {
+    let base = PathBuf::from(&start.output_path);
+    let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("trace");
+    let user_etl = base.with_file_name(format!("{stem}.user.etl"));
+    let merged_etl = base.with_file_name(format!("{stem}.merged.etl"));
+    ActiveRecording {
+        session_id: start.session_id.clone(),
+        started_at_ms: start.started_at_ms,
+        kernel_etl: base,
+        user_etl,
+        merged_etl: Some(merged_etl),
+    }
+}
+
+/// Windows 下启动命令由 lib.rs 通过 cmd.exe 执行，录制器不接管。
+pub fn startup_command_handled(_options: &RecordOptions) -> bool {
+    false
+}
+
+/// macOS 录制目标在 Windows 上恒为空。
+pub fn list_apple_targets() -> Vec<AppleTarget> {
+    Vec::new()
 }
 
 static RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
