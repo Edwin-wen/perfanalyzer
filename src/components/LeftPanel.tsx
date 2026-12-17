@@ -59,7 +59,7 @@ function targetPlatform(target: AppleTarget | null, hostPlatform: string): 'andr
     if (p === 'harmony' || p === 'harmonyos' || p === 'ohos' || target.kind === 'harmony') return 'harmony';
     return 'native';
   }
-  return hostPlatform === 'windows' || hostPlatform === 'macos' ? 'native' : 'native';
+  return 'native';
 }
 
 /** 当前录制目标输出文件扩展名（用于文案提示）。 */
@@ -68,6 +68,7 @@ function outputLabelOf(kind: 'android' | 'harmony' | 'native', hostPlatform: str
   if (kind === 'harmony') return '.ftrace';
   if (hostPlatform === 'windows') return 'ETL';
   if (hostPlatform === 'macos') return '.trace';
+  if (hostPlatform === 'linux') return '.pftrace / .perf.data';
   return 'Trace';
 }
 
@@ -117,8 +118,17 @@ export default function LeftPanel(props: LeftPanelProps) {
   const platform = (device?.platform || '').toLowerCase();
   const isWindows = platform === 'windows';
   const isMacos = platform === 'macos';
-  const nativeSupported = isWindows || isMacos;
+  const isLinux = platform === 'linux';
+  const nativeSupported = isWindows || isMacos || isLinux;
   const hasMobileTargets = !!(device?.androidAvailable || device?.harmonyAvailable);
+  const linuxPerfUsable =
+    !!device &&
+    !!device.perfAvailable &&
+    (device.isAdmin ||
+      (typeof device.perfEventParanoid === 'number' &&
+        device.perfEventParanoid >= -1 &&
+        device.perfEventParanoid <= 2));
+  const hostPlatformName = isMacos ? '本机 macOS（host）' : isWindows ? '本机 Windows（host）' : isLinux ? '本机 Linux（host）' : '本机（host）';
 
   /* ---------------- record targets (macOS host / iOS / Android / HarmonyOS) ---------------- */
   const [appleTargets, setAppleTargets] = useState<AppleTarget[]>([]);
@@ -193,6 +203,19 @@ export default function LeftPanel(props: LeftPanelProps) {
     setSelectedPid(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTargetDevice]);
+
+  useEffect(() => {
+    if (!device) return;
+    const valid = isLinux
+      ? ['auto', 'perfetto', 'tracebox', 'trace-cmd', 'perf']
+      : isWindows
+        ? ['auto', 'wpr', 'xperf']
+        : isMacos
+          ? ['auto', 'xctrace']
+          : ['auto'];
+    if (!valid.includes(engine)) setEngine('auto');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [device?.platform]);
 
   /* ---------------- processes ---------------- */
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
@@ -367,6 +390,18 @@ export default function LeftPanel(props: LeftPanelProps) {
       if (e === 'wpr' || e === 'xperf' || e === 'perfetto' || e === 'hitrace') return false;
       return !!device.xctraceAvailable;
     }
+    if (isLinux) {
+      const ftrace = !!device.ftraceWritable;
+      if (e === 'auto') {
+        return (
+          (ftrace && (!!device.perfettoAvailable || !!device.traceCmdAvailable)) || linuxPerfUsable
+        );
+      }
+      if (e === 'perfetto' || e === 'tracebox') return ftrace && !!device.perfettoAvailable;
+      if (e === 'trace-cmd') return ftrace && !!device.traceCmdAvailable;
+      if (e === 'perf') return linuxPerfUsable;
+      return false;
+    }
     if (e === 'auto') return device.wprUsable || device.xperfAvailable;
     if (e === 'wpr') return device.wprUsable;
     if (e === 'xperf') return device.xperfAvailable;
@@ -527,7 +562,8 @@ export default function LeftPanel(props: LeftPanelProps) {
         filters: [
           { name: '所有支持的 Trace', extensions: ['etl', 'trace', 'pftrace', 'perfetto-trace', 'ftrace', 'htrace'] },
           { name: 'Windows ETW', extensions: ['etl'] },
-          { name: 'Android Perfetto', extensions: ['pftrace', 'perfetto-trace'] },
+          { name: 'Android / Linux Perfetto', extensions: ['pftrace', 'perfetto-trace'] },
+          { name: 'Linux ftrace / trace-cmd / perf', extensions: ['txt', 'trace', 'dat', 'data', 'perf'] },
           { name: 'HarmonyOS hitrace', extensions: ['ftrace', 'htrace'] },
           { name: 'Apple xctrace（选择 .trace 包内的文件，或使用“选择目录”）', extensions: ['trace'] },
         ],
@@ -575,7 +611,7 @@ export default function LeftPanel(props: LeftPanelProps) {
         return merged.join(';');
       });
     } catch (e) {
-      notify('error', `选择 PDB 目录失败：${errText(e)}`);
+      notify('error', `选择符号目录失败：${errText(e)}`);
     }
   };
 
@@ -612,9 +648,17 @@ export default function LeftPanel(props: LeftPanelProps) {
     } else if (/\.(pftrace|perfetto-trace|ftrace|htrace)\/?$/i.test(droppedPath)) {
       setImportFilePath(droppedPath.replace(/\/+$/, ''));
       setImportError(null);
-      notify('info', '已接收拖入的移动端 Trace 文件，点击「导入并分析」开始解析');
+      notify('info', '已接收拖入的 Trace 文件，点击「导入并分析」开始解析');
+    } else if (/\.(txt|trace|dat|data)\/?$/i.test(droppedPath) || /\.perf\.data$/i.test(droppedPath)) {
+      if (!isLinux) {
+        notify('error', 'Linux ftrace 文本 / trace.dat / perf.data 仅在 Linux 宿主端支持解析');
+      } else {
+        setImportFilePath(droppedPath.replace(/\/+$/, ''));
+        setImportError(null);
+        notify('info', '已接收拖入的 Linux Trace 文件，点击「导入并分析」开始解析');
+      }
     } else {
-      notify('error', '仅支持拖入 .etl / .trace / .pftrace / .ftrace / .htrace 文件');
+      notify('error', '仅支持拖入 .etl / .trace / .pftrace / .ftrace / .htrace / .txt / .trace.dat / .perf.data 文件');
     }
     onDroppedConsumed();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -682,6 +726,22 @@ export default function LeftPanel(props: LeftPanelProps) {
                   >
                     {device.xctraceAvailable ? 'xctrace 录制已启用' : 'xctrace 不可用'}
                   </Badge>
+                ) : isLinux ? (
+                  <Badge
+                    className={
+                      device.perfettoUsable
+                        ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : device.ftraceWritable
+                          ? 'border border-amber-500/30 bg-amber-500/10 text-amber-300'
+                          : 'border border-slate-700 bg-slate-800 text-slate-400'
+                    }
+                  >
+                    {device.perfettoUsable
+                      ? 'Linux Perfetto 录制已启用'
+                      : device.ftraceWritable
+                        ? 'Linux 录制工具待配置'
+                        : 'Linux 录制需要权限'}
+                  </Badge>
                 ) : (
                   <Badge className="border border-slate-700 bg-slate-800 text-slate-400">宿主原生录制受限</Badge>
                 )}
@@ -701,16 +761,16 @@ export default function LeftPanel(props: LeftPanelProps) {
                 {device.hdcAvailable && !device.harmonyAvailable ? (
                   <Badge className="border border-amber-500/30 bg-amber-500/10 text-amber-300">hdc 已找到</Badge>
                 ) : null}
-                {isWindows ? (
+                {isWindows || isLinux ? (
                   <Badge
                     className={
                       device.isAdmin
                         ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                         : 'border border-slate-700 bg-slate-800 text-slate-400'
                     }
-                    title="录制 ETW 通常需要管理员权限"
+                    title={isLinux ? 'Linux ftrace 录制通常需要 root 或 tracefs 写权限' : '录制 ETW 通常需要管理员权限'}
                   >
-                    {device.isAdmin ? '管理员' : '非管理员'}
+                    {isLinux ? (device.isAdmin ? 'root' : '非 root') : device.isAdmin ? '管理员' : '非管理员'}
                   </Badge>
                 ) : null}
               </div>
@@ -742,6 +802,35 @@ export default function LeftPanel(props: LeftPanelProps) {
                     <span className="text-slate-300">atos</span>
                   </div>
                 </div>
+              ) : isLinux ? (
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <ToolTile
+                    label="tracebox"
+                    ok={!!device.perfettoAvailable}
+                    text={device.perfettoAvailable ? (device.ftraceWritable ? '可录制' : '需 tracefs 权限') : '未找到'}
+                  />
+                  <ToolTile
+                    label="trace-cmd"
+                    ok={!!device.traceCmdAvailable}
+                    text={device.traceCmdAvailable ? (device.ftraceWritable ? '可用' : '需 tracefs 权限') : '未找到'}
+                  />
+                  <ToolTile label="perf" ok={!!device.perfAvailable} text={device.perfAvailable ? '已安装' : '未找到'} />
+                  <ToolTile
+                    label="trace_processor"
+                    ok={!!device.traceProcessorAvailable}
+                    text={device.traceProcessorAvailable ? '解析可用' : '未找到'}
+                  />
+                  <ToolTile
+                    label="symbolizer"
+                    ok={!!device.symbolizerAvailable}
+                    text={device.symbolizerAvailable ? '符号可用' : '未找到'}
+                  />
+                  <ToolTile
+                    label="ftrace"
+                    ok={!!device.ftraceWritable}
+                    text={device.ftraceWritable ? '可写' : '无权限'}
+                  />
+                </div>
               ) : null}
               {(device.adbAvailable || device.androidAvailable || device.hdcAvailable || device.harmonyAvailable) ? (
                 <div className="grid grid-cols-2 gap-1.5 text-[11px]">
@@ -770,7 +859,12 @@ export default function LeftPanel(props: LeftPanelProps) {
               ) : null}
               {!platformSupported ? (
                 <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-relaxed text-amber-200">
-                  当前宿主无本机原生录制能力：Windows 支持 .etl（ETW），macOS 支持 .trace（xcrun xctrace）；连接 Android / HarmonyOS 设备后可通过 adb + perfetto / hdc + hitrace 录制。你仍可点击「生成示例数据」体验分析流程。
+                  当前宿主无本机原生录制能力：Windows 支持 .etl（ETW），macOS 支持 .trace（xcrun xctrace），Linux 支持 Perfetto .pftrace / perf.data；连接 Android / HarmonyOS 设备后可通过 adb + perfetto / hdc + hitrace 录制。你仍可点击「生成示例数据」体验分析流程。
+                </div>
+              ) : null}
+              {isLinux && !device.ftraceWritable && !linuxPerfUsable ? (
+                <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-relaxed text-amber-200">
+                  当前用户既无法写入 tracefs，也无法进行 perf 采样：录制按钮不可用。你可以直接导入已有的 .pftrace / perf.data 文件进行分析；以 root 运行或调整权限后即可录制。
                 </div>
               ) : null}
               {device.notes ? (
@@ -918,7 +1012,9 @@ export default function LeftPanel(props: LeftPanelProps) {
                 ? 'hdc + hitrace 录制 .ftrace（sched + trace_marker），可执行启动命令与定时录制'
                 : isMacos
                   ? 'xcrun xctrace 录制 .trace，并可执行启动命令与定时录制'
-                  : '可执行启动命令并定时录制，停止后生成 .etl 导入'
+                  : isLinux
+                    ? 'Perfetto tracebox / trace-cmd + perf / perf 采样，可执行启动命令与定时录制'
+                    : '可执行启动命令并定时录制，停止后生成 .etl 导入'
           }
         />
         <div className="space-y-2 px-3 pb-3">
@@ -949,6 +1045,13 @@ export default function LeftPanel(props: LeftPanelProps) {
                   <option value="auto">xctrace（Time Profiler + POI）</option>
                   <option value="xctrace">xctrace</option>
                 </>
+              ) : isLinux ? (
+                <>
+                  <option value="auto">自动（auto：tracebox → trace-cmd → perf）</option>
+                  <option value="perfetto">Perfetto tracebox（ftrace + perf）</option>
+                  <option value="trace-cmd">trace-cmd + perf（降级）</option>
+                  <option value="perf">perf 采样（仅调用栈）</option>
+                </>
               ) : (
                 <>
                   <option value="auto">自动（auto）</option>
@@ -973,12 +1076,12 @@ export default function LeftPanel(props: LeftPanelProps) {
               >
                 {appleTargets.length === 0 ? (
                   <option value="host">
-                    {isMacos ? '本机 macOS（host）' : isWindows ? '本机 Windows（host）' : '本机（host）'}
+                    {hostPlatformName}
                   </option>
                 ) : null}
                 {nativeSupported && appleTargets.every((t) => t.id !== 'host') ? (
                   <option value="host">
-                    {isMacos ? '本机 macOS（host）' : isWindows ? '本机 Windows（host）' : '本机（host）'}
+                    {hostPlatformName}
                   </option>
                 ) : null}
                 {appleTargets.map((t) => (
@@ -1019,7 +1122,9 @@ export default function LeftPanel(props: LeftPanelProps) {
                     ? '例如：hdc shell aa start -a EntryAbility -b com.example.app'
                     : isMacos
                       ? '例如：/tmp/perfmark_apple_client 或 xcrun simctl launch booted com.example.app'
-                      : '例如："C:\Program Files\App\app.exe" --arg'
+                      : isLinux
+                        ? '例如：/opt/app/bin/app --arg（通过 sh -c 执行）'
+                        : '例如："C:\Program Files\App\app.exe" --arg'
               }
               autoComplete="off"
               spellCheck={false}
@@ -1085,7 +1190,9 @@ export default function LeftPanel(props: LeftPanelProps) {
                   ? '.ftrace（hdc + hitrace 拉取到本地）'
                   : isMacos
                     ? '.trace 录制包（及同名 .signposts.ndjson / record.json）'
-                    : '.etl 性能文件'}将保存在此目录；留空使用应用默认目录，支持绝对路径。
+                    : isLinux
+                      ? '.pftrace（tracebox）/ .trace.dat + .perf.data（trace-cmd）/ .perf.data（perf）'
+                      : '.etl 性能文件'}将保存在此目录；留空使用应用默认目录，支持绝对路径。
             </p>
           </div>
 
@@ -1101,7 +1208,21 @@ export default function LeftPanel(props: LeftPanelProps) {
                   ? 'HarmonyOS 录制不可用：请确认已安装 hdc、设备已连接且设备上存在 hitrace。'
                   : isMacos
                     ? 'xcrun xctrace 不可用（请安装 Xcode 或 Command Line Tools）。'
-                    : engine === 'wpr'
+                    : isLinux
+                      ? engine === 'perfetto' || engine === 'tracebox'
+                        ? device.perfettoAvailable
+                          ? 'Perfetto tracebox 已找到，但当前用户无法写入 tracefs；请以 root 运行或开放 tracefs 权限。'
+                          : '未找到 Perfetto tracebox；请运行 scripts/fetch-perfetto.sh 下载到 src-tauri/binaries/，或设置 PA_TRACEBOX。'
+                        : engine === 'trace-cmd'
+                          ? device.traceCmdAvailable
+                            ? 'trace-cmd 已找到，但当前用户无法写入 tracefs；请以 root 运行或开放 tracefs 权限。'
+                            : '未找到 trace-cmd；请安装 trace-cmd 或改用 Perfetto tracebox。'
+                          : engine === 'perf'
+                            ? device.perfAvailable
+                              ? `当前用户无法进行 perf 采样（perf_event_paranoid=${device.perfEventParanoid ?? '?'}）；请以 root 运行或执行 sudo sysctl kernel.perf_event_paranoid=1。`
+                              : '未找到 perf；请安装 linux-tools-common / linux-tools-generic。'
+                            : '当前环境无法录制：需要 root / tracefs 权限（或可用的 perf 采样权限）。可运行 scripts/fetch-perfetto.sh 下载 Perfetto 工具。'
+                      : engine === 'wpr'
                       ? 'WPR 不可用（可能需要管理员权限或 Windows 版本不支持）。'
                       : engine === 'xperf'
                         ? 'xperf 不可用（请安装 Windows Performance Toolkit）。'
@@ -1203,14 +1324,14 @@ export default function LeftPanel(props: LeftPanelProps) {
       <div className="border-b border-slate-800/80">
         <SectionTitle
           title="导入 Trace"
-          subtitle="选择或拖入 .etl / .trace / .pftrace / .ftrace，配置符号目录与目标帧率"
+          subtitle="选择或拖入 .etl / .trace / .pftrace / .ftrace / .perf.data，配置符号目录与目标帧率"
         />
         <div className="space-y-2 px-3 pb-3">
           <div className="flex items-center gap-1.5">
             <input
               value={importFilePath}
               onChange={(e) => setImportFilePath(e.target.value)}
-              placeholder=".etl / .trace / .pftrace / .ftrace 文件路径（也可拖入窗口）"
+              placeholder=".etl / .trace / .pftrace / .ftrace / .txt / .trace.dat / .perf.data 文件路径（也可拖入窗口）"
               className="min-w-0 flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
             />
             <button
@@ -1241,7 +1362,7 @@ export default function LeftPanel(props: LeftPanelProps) {
           <div>
             <div className="mb-1 flex items-center justify-between">
               <label className="text-[11px] text-slate-500" htmlFor="pdb-paths">
-                {isWindows ? 'PDB 符号目录（; 分隔）' : '符号目录（unstripped .so / PDB，; 分隔）'}
+                {isWindows ? 'PDB 符号目录（; 分隔）' : isLinux ? '符号文件目录（未 strip 二进制所在目录，; 分隔）' : '符号目录（unstripped .so / PDB，; 分隔）'}
               </label>
               <button
                 type="button"
@@ -1259,13 +1380,17 @@ export default function LeftPanel(props: LeftPanelProps) {
               placeholder={
                 isWindows
                   ? '例如：C:\Symbols;D:\build\out\Debug'
-                  : '例如：/path/to/unstripped-libs（Android/HarmonyOS perf 采样符号化目录）'
+                  : isLinux
+                    ? '例如：/opt/app/unstripped;/usr/lib/myapp'
+                    : '例如：/path/to/unstripped-libs（Android/HarmonyOS perf 采样符号化目录）'
               }
               className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
             />
             {!isWindows ? (
               <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
-                Android/HarmonyOS 的 perf 采样调用栈若缺少符号，将用 llvm-symbolizer 按此目录中的 unstripped .so（按模块 basename 匹配）还原；未找到时回退为「模块+偏移」。
+                {isLinux
+                  ? 'Linux 的 perf 采样调用栈会用 llvm-symbolizer 按此目录中的未 strip 二进制（按映射路径/basename/build-id 查找）还原；未找到时回退为「模块+偏移」。支持 .pftrace / ftrace 文本 / trace-cmd trace.dat / perf.data（perf.data 需 Perfetto v59+）。'
+                  : 'Android/HarmonyOS 的 perf 采样调用栈若缺少符号，将用 llvm-symbolizer 按此目录中的 unstripped .so（按模块 basename 匹配）还原；未找到时回退为「模块+偏移」。'}
               </p>
             ) : null}
           </div>
@@ -1484,6 +1609,15 @@ export default function LeftPanel(props: LeftPanelProps) {
           ) : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+function ToolTile({ label, ok, text }: { label: string; ok: boolean; text: string }) {
+  return (
+    <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+      <span className="text-slate-500">{label}</span>
+      <span className={ok ? 'text-emerald-300' : 'text-rose-300'}>{text}</span>
     </div>
   );
 }

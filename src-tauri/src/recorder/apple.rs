@@ -158,6 +158,7 @@ pub fn get_device_info() -> DeviceInfo {
         } else {
             "未找到 xcrun xctrace：请安装 Xcode 或 Command Line Tools 后重试；当前仍可导入已有的 .trace 录制包（需 xctrace 导出）。".into()
         },
+        ..Default::default()
     }
 }
 

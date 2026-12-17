@@ -138,6 +138,8 @@ export function platformLabel(platform: string): string {
   switch (platform.toLowerCase()) {
     case 'windows':
       return 'Windows';
+    case 'linux':
+      return 'Linux';
     case 'macos':
       return 'macOS';
     case 'ios':

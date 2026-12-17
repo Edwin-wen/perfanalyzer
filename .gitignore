@@ -9,6 +9,11 @@ release-artifacts/
 # Rust / Tauri build output
 src-tauri/target/
 
+# Perfetto 工具二进制（由 scripts/fetch-perfetto.sh 下载，不提交；已提交的 Apple Sidecar 不受影响）
+src-tauri/binaries/tracebox*
+src-tauri/binaries/trace_processor_shell
+src-tauri/binaries/trace_processor_shell-x86_64-unknown-linux-gnu
+
 # Tauri generated capability schemas
 src-tauri/gen/schemas/
 

@@ -290,35 +290,88 @@ fn import_trace(
             }
         }
         "pftrace" | "perfetto-trace" | "ftrace" | "htrace" => {
-            let opts = crate::parser::perfetto::ParseOptions {
+            // Linux 宿主：本机 tracebox / trace-cmd / ftrace 文本（含 Android 形态的 pftrace，
+            // 解析器会按 trace 元数据自动识别 platform）；移动设备 Trace 走 Android/HarmonyOS 解析器。
+            let use_linux_parser = cfg!(target_os = "linux")
+                && matches!(ext.as_str(), "pftrace" | "perfetto-trace" | "ftrace");
+            if use_linux_parser {
+                let opts = crate::parser::perfetto_linux::ParseOptions {
+                    pdb_search_paths: request.pdb_search_paths.clone(),
+                    target_fps: request.target_fps,
+                    target_pid: request.target_pid,
+                    process_name_patterns: request.process_name_patterns.clone(),
+                    symbol_paths: request.symbol_paths.clone(),
+                    llvm_symbolizer: request.llvm_symbolizer.clone(),
+                };
+                let parts = crate::parser::perfetto_linux::discover_parts(&source);
+                crate::parser::perfetto_linux::parse_perfetto_files(&parts, &opts, |stage, pct, msg| {
+                    progress(stage, scale(stage, pct).clamp(0.0, 0.95), msg);
+                })
+                .map_err(|e| e.to_string())?
+            } else {
+                let opts = crate::parser::perfetto::ParseOptions {
+                    target_fps: request.target_fps,
+                    target_pid: request.target_pid,
+                    process_name_patterns: request.process_name_patterns.clone(),
+                    symbol_paths: request.symbol_paths.clone(),
+                    llvm_symbolizer: request.llvm_symbolizer.clone(),
+                };
+                crate::parser::perfetto::parse_perfetto_trace(&source, &opts, |stage, pct, msg| {
+                    progress(stage, scale(stage, pct).clamp(0.0, 0.95), msg);
+                })
+                .map_err(|e| e.to_string())?
+            }
+        }
+        // Linux 特有格式（ftrace 文本 / trace-cmd trace.dat / perf.data）：跨宿主的 Linux 解析器。
+        "txt" | "dat" | "data" | "perf" | "pb" => {
+            let opts = crate::parser::perfetto_linux::ParseOptions {
+                pdb_search_paths: request.pdb_search_paths.clone(),
                 target_fps: request.target_fps,
                 target_pid: request.target_pid,
                 process_name_patterns: request.process_name_patterns.clone(),
                 symbol_paths: request.symbol_paths.clone(),
                 llvm_symbolizer: request.llvm_symbolizer.clone(),
             };
-            crate::parser::perfetto::parse_perfetto_trace(&source, &opts, |stage, pct, msg| {
+            let parts = crate::parser::perfetto_linux::discover_parts(&source);
+            crate::parser::perfetto_linux::parse_perfetto_files(&parts, &opts, |stage, pct, msg| {
                 progress(stage, scale(stage, pct).clamp(0.0, 0.95), msg);
             })
             .map_err(|e| e.to_string())?
         }
         "trace" => {
-            #[cfg(target_os = "macos")]
-            {
-                let opts = crate::parser::xctrace::ParseOptions {
+            // Linux 宿主：systrace/ftrace 文本常用 .trace 扩展名（文件）；macOS 上 .trace 为 xctrace 录制包（目录）。
+            if cfg!(target_os = "linux") && source.is_file() {
+                let opts = crate::parser::perfetto_linux::ParseOptions {
+                    pdb_search_paths: request.pdb_search_paths.clone(),
                     target_fps: request.target_fps,
                     target_pid: request.target_pid,
                     process_name_patterns: request.process_name_patterns.clone(),
-                    signpost_log: None,
+                    symbol_paths: request.symbol_paths.clone(),
+                    llvm_symbolizer: request.llvm_symbolizer.clone(),
                 };
-                crate::parser::xctrace::parse_trace(&source, &opts, |stage, pct, msg| {
+                let parts = crate::parser::perfetto_linux::discover_parts(&source);
+                crate::parser::perfetto_linux::parse_perfetto_files(&parts, &opts, |stage, pct, msg| {
                     progress(stage, scale(stage, pct).clamp(0.0, 0.95), msg);
                 })
                 .map_err(|e| e.to_string())?
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                return Err("Apple .trace 录制包仅在 macOS 宿主端支持解析（依赖 xcrun xctrace 与 atos）。".into());
+            } else {
+                #[cfg(target_os = "macos")]
+                {
+                    let opts = crate::parser::xctrace::ParseOptions {
+                        target_fps: request.target_fps,
+                        target_pid: request.target_pid,
+                        process_name_patterns: request.process_name_patterns.clone(),
+                        signpost_log: None,
+                    };
+                    crate::parser::xctrace::parse_trace(&source, &opts, |stage, pct, msg| {
+                        progress(stage, scale(stage, pct).clamp(0.0, 0.95), msg);
+                    })
+                    .map_err(|e| e.to_string())?
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return Err("Apple .trace 录制包仅在 macOS 宿主端支持解析（依赖 xcrun xctrace 与 atos）；Linux ftrace 文本请使用 .txt 扩展名。".into());
+                }
             }
         }
         _ => {
@@ -326,11 +379,13 @@ fn import_trace(
                 "Windows .etl"
             } else if cfg!(target_os = "macos") {
                 "macOS/iOS .trace"
+            } else if cfg!(target_os = "linux") {
+                "Linux Perfetto .pftrace / ftrace .txt/.trace / trace-cmd .trace.dat / perf.data"
             } else {
                 "无本机原生录制"
             };
             return Err(format!(
-                "不支持的文件类型 .{ext}；支持：{native}、Android .pftrace/.perfetto-trace、HarmonyOS .ftrace/.htrace。"
+                "不支持的文件类型 .{ext}；支持：{native}、Android .pftrace/.perfetto-trace、HarmonyOS .ftrace/.htrace、Linux .txt/.trace/.dat/.perf.data。"
             ));
         }
     };
@@ -535,6 +590,29 @@ mod startup_command_tests_mac {
         let command = format!("echo ok > \"{}\"", path.display());
         launch_startup_command(&command).expect("command should launch");
         std::thread::sleep(std::time::Duration::from_millis(300));
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(content.trim(), "ok");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod startup_command_tests_linux {
+    use super::launch_startup_command;
+
+    #[test]
+    fn quick_failure_is_reported() {
+        let err = launch_startup_command("exit 7").unwrap_err();
+        assert!(err.contains("退出码 7"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn command_is_executed_via_sh() {
+        let path = std::env::temp_dir().join(format!("pa_linux_sh_test_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let command = format!("sleep 0.4; echo ok > \"{}\"", path.display());
+        launch_startup_command(&command).expect("command should launch");
+        std::thread::sleep(std::time::Duration::from_millis(900));
         let content = std::fs::read_to_string(&path).unwrap_or_default();
         let _ = std::fs::remove_file(&path);
         assert_eq!(content.trim(), "ok");

@@ -9,6 +9,22 @@ export interface DeviceInfo {
   harmonyAvailable?: boolean;
   adbAvailable?: boolean;
   hdcAvailable?: boolean;
+  /** Linux：Perfetto tracebox 是否可用（录制）。 */
+  perfettoAvailable?: boolean;
+  /** Linux：tracebox 录制是否具备权限（root 或 tracefs 可写）。 */
+  perfettoUsable?: boolean;
+  /** Linux：trace-cmd 是否可用（降级录制）。 */
+  traceCmdAvailable?: boolean;
+  /** Linux：perf 是否可用（降级录制 / 采样）。 */
+  perfAvailable?: boolean;
+  /** Linux：trace_processor_shell 是否可用（解析）。 */
+  traceProcessorAvailable?: boolean;
+  /** Linux：llvm-symbolizer 是否可用（符号还原）。 */
+  symbolizerAvailable?: boolean;
+  /** Linux：当前是否可写 tracefs（调度 / 业务打点录制）。 */
+  ftraceWritable?: boolean;
+  /** Linux：perf_event_paranoid 值（-1 表示无法读取）。 */
+  perfEventParanoid?: number;
   supportedExtensions: string[];
   notes: string;
 }

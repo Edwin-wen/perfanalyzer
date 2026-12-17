@@ -86,11 +86,20 @@ void PlatformEndAsyncSpan(const char* category, const char* name, uint64_t cooki
                    static_cast<unsigned long long>(cookie));
 }
 
-void PlatformEmitCounter(const char* /*category*/, const char* name, int64_t value) {
-    WriteFormatted("C|%d|%s|%lld\n",
-                   static_cast<int>(::getpid()),
-                   name ? name : "",
-                   static_cast<long long>(value));
+void PlatformEmitCounter(const char* category, const char* name, int64_t value) {
+    // 与 Span 一致：category 非空时编码为 `[Cat] Name`，便于解析器统一拆分。
+    if (category && category[0] != '\0') {
+        WriteFormatted("C|%d|[%s] %s|%lld\n",
+                       static_cast<int>(::getpid()),
+                       category,
+                       name ? name : "",
+                       static_cast<long long>(value));
+    } else {
+        WriteFormatted("C|%d|%s|%lld\n",
+                       static_cast<int>(::getpid()),
+                       name ? name : "",
+                       static_cast<long long>(value));
+    }
 }
 
 }  // namespace detail

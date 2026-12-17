@@ -1,6 +1,6 @@
 # PerfAnalyzer
 
-客户端性能分析器（Tauri v2 + React + Rust + DuckDB）。支持 **Windows ETW（`.etl`）**、**macOS / iOS 模拟器（xcrun xctrace `.trace`）**、**Android（adb + perfetto `.pftrace`）** 与 **HarmonyOS（hdc + hitrace `.ftrace/.htrace`）** 的录制、解析、入库与 AI 诊断闭环；Linux 保留平台边界占位。
+客户端性能分析器（Tauri v2 + React + Rust + DuckDB）。支持 **Windows ETW（`.etl`）**、**macOS / iOS 模拟器（xcrun xctrace `.trace`）**、**Linux 宿主（`.pftrace` / ftrace 文本 / trace-cmd `.trace.dat` / `perf.data`）**、**Android（adb + perfetto `.pftrace`）** 与 **HarmonyOS（hdc + hitrace `.ftrace/.htrace`）** 的录制、解析、入库与 AI 诊断闭环。
 
 详细使用说明见 [使用文档.md](./使用文档.md)。
 
@@ -14,7 +14,7 @@
 | iOS 物理真机 | ⚠️ 已预留 `--device <UDID>` 代码路径 | ✅ 可导入 `.trace` | **未连接真机验证**；离线设备在目标下拉框中置灰 |
 | Android 设备（模拟器/真机） | ✅ `adb shell perfetto --background --txt`（atrace + sched + `linux.perf` 采样） | ✅ `.pftrace` / `.perfetto-trace`（Perfetto `trace_processor_shell` Sidecar + `llvm-symbolizer` 符号化） | 需 adb、设备上存在 `perfetto`（实测 Android 16 模拟器 `/system/bin/perfetto` v49）；写入 `/data/misc/perfetto-traces/` 后拉取 |
 | HarmonyOS 设备 | ✅ `hdc shell hitrace --trace_begin/--trace_finish`（sched/graphic/ohos/app/ace/binder） | ✅ `.ftrace` / `.htrace`（`trace_processor_shell` 解析 ftrace 文本 + 业务打点过滤） | 需 hdc、设备上存在 `hitrace`（实测 Mate 60 Pro / HarmonyOS 26，`/bin/hitrace`）；系统级录制，导入时按进程过滤 |
-| Linux 宿主 | ❌ | ⚠️ 仅可导入 `.pftrace` / `.ftrace`（若有 Sidecar） | 本机原生录制未启用 |
+| Linux 宿主 | ✅ Perfetto `tracebox`（ftrace `sched_switch`/`sched_waking`/`ftrace/print` + `process_stats` + `linux.perf`）；降级 `trace-cmd + perf`；仅有 perf 权限时 `perf` 纯采样 | ✅ `.pftrace` / ftrace 文本 `.txt`/`.trace` / trace-cmd `.trace.dat` / `perf.data`（v59+）/ Android `.pftrace`，Perfetto `trace_processor_shell` + `llvm-symbolizer`（Perfetto `LocalSymbolizer` 地址修正） | ftrace 录制需 root 或 tracefs 写权限；perf 采样需 root 或 `perf_event_paranoid <= 2`；`process_stats` 非 root 可录；解析不需要权限 |
 
 ## 功能一览
 
@@ -24,6 +24,8 @@
 * **ETL 解析与符号还原**：`ProcessTrace` + 回调解析 PerfMark `Span`/`AsyncSpan`/`Counter`、CSwitch 线程状态、SampledProfile 采样与 StackWalk 栈、ImageLoad 模块；通过 `DbgHelp`（`SymInitializeW`/`SymLoadModuleExW`/`SymFromAddrW`）结合本地 PDB 目录与 `_NT_SYMBOL_PATH` 还原符号，缺失时回退 `module+0xoffset`。
 * **Android 录制（adb + perfetto）**：通过 `adb shell perfetto --background --txt -c - -o /data/misc/perfetto-traces/<session>.pftrace` 下发文本配置（`linux.ftrace`：`sched/sched_switch`、`sched/sched_waking`、`ftrace/print`，atrace 类别 `gfx/view/sched/dalvik/binder_driver`，`atrace_apps` 匹配目标 cmdline 或 `*`；`linux.process_stats`；`linux.perf` 500Hz 采样调用栈），停止时 `kill -INT` 后 `adb exec-out cat` 拉取到本地并清理远端文件。支持 `startup_command`（宿主 sh 执行，如 `adb shell am start ...`）与定时录制。
 * **HarmonyOS 录制（hdc + hitrace）**：通过 `hdc shell hitrace --trace_begin --buffer_size 32768 <categories>` 开始采集，停止时 `hitrace --trace_finish -o /data/local/tmp/<session>.ftrace <categories>` 后 `hdc file recv` 拉取。默认类别 `sched graphic ohos app ace binder`，可在引擎选择 `hitrace:sched,graphic,ohos,app,ace` 自定义。`hiprofiler_cmd` 的 `ftrace-plugin` 在本机设备始终报 `unknown plugin`，未作为主路径。
+* **Linux 录制（tracebox / trace-cmd / perf）**：首选 Perfetto `tracebox --background-wait --txt -c <pbtxt> -o <session>.pftrace`，录制 `linux.ftrace`（`sched/sched_switch`、`sched/sched_waking`、`ftrace/print`）、`linux.process_stats`，具备权限时追加 `linux.perf`（`SW_CPU_CLOCK` 99Hz、`PERF_CLOCK_BOOTTIME`、用户态调用栈、目标 PID/cmdline scope）；无 tracebox 时降级 `trace-cmd record -e sched:sched_switch -e sched:sched_waking -e ftrace:print -i` + `perf record -F 99 -g -k CLOCK_BOOTTIME`，停止时用 `trace-cmd report -t` 转文本并可与同目录 `.perf.data` 一起解析；无 ftrace 权限但 `perf_event_paranoid <= 2` 时可用 `perf` 纯采样引擎。录制器预检 tracefs/perf 权限并返回明确原因，不静默失败。
+* **Linux 解析与符号化**：通过 `trace_processor_shell` 单条 SQL 提取 slice（`[Category] Name` 同步/异步 + cookie）、counter、`thread_state`（`Running`/`Runnable`/`Sleep`/`IO`/`Blocked` 映射，`wait_reason` 取 `blocked_function` 或原始调度状态）、`perf_sample` 与 `stack_profile_*` 调用栈；按 Perfetto `LocalSymbolizer` 公式读取 ELF 首个可执行 `PT_LOAD` 段做地址修正后调用 `llvm-symbolizer --output-style=JSON --demangle --no-inlines --no-debuginfod` 批量符号化，缺失回退 `module+0xoffset`。`perf.data` 需 Perfetto v59+；trace-cmd `.trace.dat` 自动经 `trace-cmd report -t` 转换；同目录 `<stem>.perf.data` 自动合并并按时钟一致性/开始时间对齐（写入 `dataNotes`）。解析器按 trace metadata（`android_build_fingerprint` / `android_sdk_version`）自动区分 Android/Linux。
 * **Android / HarmonyOS 解析与符号化**：调用 `trace_processor_shell`（Sidecar，位于 `src-tauri/binaries/`，可用 `PA_TRACE_PROCESSOR` 覆盖；macOS 打包时作为资源随应用分发）一次加载 trace 并执行标准 SQL，提取业务 Span（Android atrace 的 `thread_execution` 同步区间 + `atrace_async_slice` 异步区间含 cookie；Harmony 的 HiTrace `B/E`、`S/F`、`C` 事件滤除系统噪声后保留 `[Category] Name`）、`thread_state`（Running/Runnable/Blocked/Sleep，wait_reason 取 blocked_function 或 Sleep/IOWait）、`counter`（FrameGpuTimeUs→GPU、RssMb→Memory、其余→Custom）、`perf_sample` + `stack_profile_*` 调用栈。未符号化帧按模块 basename 在符号目录查找 unstripped `.so` 并调用 `llvm-symbolizer --inlines` 批量还原，失败回退 `模块+0x偏移`。
 * **DuckDB 标准化入库**：`trace_meta`、`threads`、`spans`、`counters`、`thread_states`、`callstacks`、`cpu_samples`、`system_metrics`、`frame_janks` 共 9 张表，导入完成生成并缓存 2KB 体检摘要 JSON。
 * **5 个只读 AI 诊断工具**（全部输出限制在 8KB 以内）：
@@ -55,10 +57,42 @@ npm run tauri build      # 打包（macOS 平台配置：tauri.macos.conf.json�
 
 仅前端构建：`npm run build`；仅后端检查：`cd src-tauri && cargo check`。
 
+Linux 环境要求：Linux x64/arm64、Rust stable、Node.js 18+、Tauri 2 Linux 系统依赖（WebKitGTK 等）；录制需 root 或 tracefs 写权限（分析已有 Trace 不需要）。
+
+```bash
+npm install
+scripts/fetch-perfetto.sh                 # 下载 Perfetto v59.1 tracebox / trace_processor_shell 到 src-tauri/binaries/（可按需修改版本/架构）
+npm run tauri dev        # 开发运行
+npm run tauri build      # 打包（Linux 平台配置：tauri.linux.conf.json，输出 deb / appimage）
+```
+
+Linux 外部工具查找顺序（环境变量优先）：
+
+| 工具 | 用途 | 查找位置 |
+| --- | --- | --- |
+| `trace_processor_shell` | 解析 Trace | `PA_TRACE_PROCESSOR` → 应用目录/`binaries` → `src-tauri/binaries` → PATH → `/usr/local/bin`、`/usr/bin`、`/opt/perfetto`、`~/.local/bin` |
+| `tracebox` | 首选录制 | `PA_TRACEBOX` → 应用目录/`binaries` → `src-tauri/binaries` → PATH → `/usr/local/bin`、`/usr/bin`、`/opt/perfetto` |
+| `trace-cmd` / `perf` | 降级录制 / 纯采样 | PATH |
+| `llvm-symbolizer` | 用户态符号还原 | `PA_LLVM_SYMBOLIZER` → PATH（`llvm-symbolizer` 及带版本后缀）→ `/usr/lib/llvm-*/bin` → Android NDK 内置 |
+
+> 系统 `/usr/bin/llvm-symbolizer-18` 在 `DEBUGINFOD_URLS` 存在时可能联网卡住；解析器始终传 `--no-debuginfod` 并清除 `DEBUGINFOD_URLS`。
+
 Android / HarmonyOS 录制需要宿主具备对应工具（可加入 PATH，或设置 `PA_ADB_PATH` / `PA_HDC_PATH` 显式指定）：
 
 - Android：Android SDK Platform Tools 的 `adb`，设备开启 USB 调试；解析另需 `src-tauri/binaries/trace_processor_shell-<target-triple>`（或设置 `PA_TRACE_PROCESSOR`）；符号化建议安装 NDK 的 `llvm-symbolizer`（或设置 `PA_LLVM_SYMBOLIZER`）。
 - HarmonyOS：HarmonyOS SDK 的 `hdc`（如 `~/ENV/OpenHarmonySdk/26.0.0/toolchains/hdc`）；设备需存在 `hitrace`。
+
+## Linux 宿主使用说明
+
+1. 以 root 运行 PerfAnalyzer（或为当前用户开放 `/sys/kernel/tracing` 读写权限；perf 采样还需 `perf_event_paranoid <= 2` 或 root）。
+2. 「设备环境」显示 tracebox / trace-cmd / perf / trace_processor / symbolizer / ftrace 可写状态；「录制引擎」可选 `自动`、`Perfetto tracebox`、`trace-cmd + perf`、`perf 采样`。
+3. 选择目标进程（可不指定做系统级录制），点击「开始录制」；启动命令经 `sh -c` 执行。待测程序用 `profiler_sdk` 写 `trace_marker` 打点（见 `examples/linux-sdk-client/`）。
+4. 点击「停止录制」得到 `.pftrace`（tracebox）或 `.trace.dat` + `.perf.data`（trace-cmd），点击「导入此 Trace」。
+5. 导入时可在符号目录填写未 strip 二进制所在目录（多个用 `;` 分隔），`llvm-symbolizer` 按映射路径 / basename / build-id 查找并还原符号。
+6. 支持导入 `.pftrace`、`.perfetto-trace`、ftrace 文本 `.txt`/`.trace`、trace-cmd `.dat`/`.trace.dat`、`perf.data`（Perfetto v59+）；同目录 `<stem>.perf.data` 自动合并。
+7. Linux 解析器会按 trace metadata 自动识别 Android 形态的 `.pftrace`（例如 Perfetto 官方 callstack_sampling 样例），并过滤非 `[Category]` 的 atrace 系统噪声。
+
+Linux 限制：ftrace 录制（sched/atrace）需要 root 或 tracefs 写权限；`perf_event_paranoid > 2` 时非 root 无法采样。Perfetto `process_stats` 仅将 `mem.rss`（字节）换算为 `Memory/RssMb` 入库，其他计数器暂不入库；atrace `C|pid|[Category] Name|value` 原样保留。完整 ftrace/perf 录制需在具备权限的环境验证（本机非 root 环境已验证 tracebox `process_stats` 录制启停、合成 ftrace 全链路解析、Perfetto 官方 `.pftrace`、AOSP `perf.data` 符号化）。
 
 ## macOS / Apple 使用说明
 
@@ -182,6 +216,21 @@ PA_TEST_HARMONY_DEVICE=FMR0223C13000138 \
   cargo test --test mobile_e2e optional_real_harmony_recording -- --nocapture
 ```
 
+Linux（解析测试需要 `trace_processor_shell`，通过 `PA_TRACE_PROCESSOR` 指定；未设置时相关测试跳过）：
+
+```bash
+cd src-tauri
+PA_TRACE_PROCESSOR=../src-tauri/binaries/trace_processor_shell cargo test --lib
+PA_TRACE_PROCESSOR=../src-tauri/binaries/trace_processor_shell cargo test --test e2e
+# 可选：真实 .pftrace / perf.data（+ 符号目录）/ tracebox process_stats 录制
+PA_TRACE_PROCESSOR=... PA_TEST_PFTFILE=/path/callstack_sampling.pftrace \
+  cargo test --test e2e optional_real_pftrace_parse -- --nocapture
+PA_TRACE_PROCESSOR=... PA_TEST_PERF_DATA=/path/perf.data PA_TEST_SYMDIR=/path/to/unstripped \
+  cargo test --test e2e optional_real_perf_data_parse -- --nocapture
+PA_TRACE_PROCESSOR=... PA_TEST_TRACEBOX=/path/to/tracebox \
+  cargo test --test e2e optional_tracebox_process_stats_record -- --nocapture
+```
+
 Android 测试客户端源码见 `examples/android-sdk-client/main.cpp`（使用 `profiler_sdk` 的 atrace 打点）：编译命令
 
 ```bash
@@ -211,17 +260,21 @@ plan/                       需求与分阶段文档
 profiler_sdk/               六端打点 SDK（已有）
 examples/windows-sdk-client/ Windows 测试客户端源码
 examples/apple-sdk-client/  Apple（macOS/iOS 模拟器）测试客户端源码
+examples/linux-sdk-client/ Linux 测试客户端源码
+scripts/fetch-perfetto.sh    下载 Perfetto v59.1 tracebox / trace_processor_shell 到 src-tauri/binaries/
 src/                        React 前端（三栏工作台、AI 流式诊断、报告）
 src-tauri/                  Tauri Rust 后端
   src/recorder/mod.rs       平台录制器门面
   src/recorder/windows.rs   Windows ETW 录制器
   src/recorder/apple.rs     macOS / iOS 模拟器 xctrace 录制器
+  src/recorder/linux.rs     Linux Perfetto tracebox / trace-cmd / perf 录制器
   src/recorder/android.rs   Android adb + perfetto 录制器
   src/recorder/harmony.rs   HarmonyOS hdc + hitrace 录制器
   src/recorder/device_tools.rs 跨平台外部工具探测、设备枚举与进程列表工具
   src/parser/etw_windows.rs ETL 解析与 DbgHelp 符号还原
   src/parser/xctrace.rs     .trace 解析（xctrace export / signpost / atos 符号化）
-  src/parser/perfetto.rs    .pftrace/.ftrace/.htrace 解析（trace_processor_shell + llvm-symbolizer）
+  src/parser/perfetto.rs    Android/HarmonyOS .pftrace/.ftrace/.htrace 解析（trace_processor_shell + llvm-symbolizer）
+  src/parser/perfetto_linux.rs Linux Trace 解析（trace_processor_shell + ELF PT_LOAD 地址修正 + llvm-symbolizer + perf.data/trace.dat）
   src/storage/              DuckDB schema/写入/摘要与 5 个查询工具
   src/mock.rs               合成示例 Trace
   tests/                    后端测试
@@ -229,7 +282,7 @@ src-tauri/                  Tauri Rust 后端
 
 ## 说明与限制
 
-* 平台支持范围见上方矩阵：Windows `.etl`、macOS/iOS 模拟器 `.trace`、Android `.pftrace`（模拟器实测）与 HarmonyOS `.ftrace`（Mate 60 Pro 实测系统级 hitrace）已验证；iOS 物理真机录制未验证；HarmonyOS SDK 测试客户端因设备权限限制未能在设备运行，仅验证了系统级 hitrace 与合成业务打点解析；Linux 宿主原生录制未启用，但 Android/HarmonyOS 录制与 `.pftrace`/`.ftrace` 解析由桌面宿主跨平台支持。
+* 平台支持范围见上方矩阵：Windows `.etl`、macOS/iOS 模拟器 `.trace`、Android `.pftrace`（模拟器实测）与 HarmonyOS `.ftrace`（Mate 60 Pro 实测系统级 hitrace）已验证；iOS 物理真机录制未验证；HarmonyOS SDK 测试客户端因设备权限限制未能在设备运行，仅验证了系统级 hitrace 与合成业务打点解析；Linux 宿主已实现 tracebox / trace-cmd / perf 录制与 `.pftrace`/ftrace 文本/`.perf.data` 解析；本机非 root 环境（`perf_event_paranoid=4`、tracefs 仅 root 可写）未能验证真实 ftrace/perf 录制，完整录制需在 root 或具备权限的环境复验。`perf.data` 需 Perfetto v59+；trace-cmd `.trace.dat` 转换需系统安装 `trace-cmd`。
 * 录制前若系统已有其它工具创建的 `NT Kernel Logger` 会话，程序会尝试停止并重试一次；仍失败时请关闭冲突工具（如 WPR/xperf/WPA 实时录制）后重试。
 * 在部分环境（如 WPR 报 `Cannot change thread mode after it is set`）下 `wpr.exe` 无法正常启停，因此本实现改用原生 ETW API 双会话 + `xperf -merge`，该路径已在 Windows 10 19045 上验证通过。
 * 未采集到调度（CSwitch）或 CPU 采样数据时，摘要会在 `dataNotes` 明确标注，AI 系统提示要求模型不得臆测缺失维度。

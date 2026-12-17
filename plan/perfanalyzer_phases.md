@@ -115,9 +115,12 @@
 补齐剩余 3 个平台（Linux、HarmonyOS、macOS/iOS）的录制与解析能力，完成极限大文件测试与跨平台发布打包。
 
 ### 任务拆解
-1. **Linux 平台适配 (`src-tauri/src/recorder/linux.rs` & `parser/perfetto.rs`)**
-   * 录制支持：优先走 `perfetto`（采集 ftrace `trace_marker` + `sched` + `perf`），无 `perfetto` 环境时降级使用 `trace-cmd` + `perf record` 转换入库。
-   * 复用 `trace_processor_shell` 与 `llvm-symbolizer` 链路。
+1. **Linux 平台适配 (`src-tauri/src/recorder/linux.rs` & `parser/perfetto_linux.rs`) —— 已完成（本机验证范围见下）**
+   * 录制支持：优先走 Perfetto `tracebox`（`linux.ftrace` sched_switch/sched_waking/ftrace/print + `linux.process_stats` + 有权限时 `linux.perf`），产出 `.pftrace`；无 tracebox 时降级 `trace-cmd record` + `perf record -k CLOCK_BOOTTIME`，导入 `.trace.dat` 时自动合并同目录 `.perf.data`；仅有 perf 权限时提供 `perf` 纯采样引擎。
+   * 解析：独立 Linux 解析器 `parser/perfetto_linux.rs` 通过 `trace_processor_shell` 单条 SQL 提取 slice/counter/thread_state/perf_sample/callstack，`llvm-symbolizer` 按 Perfetto `LocalSymbolizer` 地址修正公式还原符号，缺失回退 `module+0xoffset`；支持 `.pftrace`、ftrace 文本、trace-cmd `.trace.dat`、`perf.data`（v59+）；按 metadata 自动识别 Android/Linux 形态。
+   * 权限边界：ftrace 录制需要 root 或 tracefs 写权限；perf 采样需 root 或 `perf_event_paranoid <= 2`；无权限时 `get_device_info` / 录制接口返回明确原因，不静默失败。
+   * 已完成测试：`cargo test --lib`（ELF 地址修正、CSV 解析、tracebox 配置、startup 命令等）、`cargo test --test e2e`（合成 ftrace 全链路 + PID/正则过滤 + 入库摘要 8KB）；可选真实 `callstack_sampling.pftrace`、AOSP `perf.data`（还原出 `GlobalFunc`/`CalledFunc`）与 tracebox `process_stats` 录制（非 root）。
+   * 本机限制：当前环境 `perf_event_paranoid=4`、tracefs 仅 root 可写，未能以非 root 验证真实 ftrace/perf 录制；完整录制需在 root / 具备权限的环境复验。
 2. **HarmonyOS 平台适配 (`src-tauri/src/recorder/harmony.rs` & `parser/htrace.rs`)**
    * 录制支持：`hdc` 封装 `hiprofiler_cmd`（或 `hitrace --trace_begin / --trace_dump / --trace_finish`），拉取 `.htrace`。
    * 解析支持：实现 `.htrace` 容器解析（提取 ftrace 文本/Protobuf 事件及 hiperf 栈）映射至标准化 DuckDB 表。

@@ -123,6 +123,7 @@ pub fn get_device_info() -> DeviceInfo {
         } else {
             "当前进程未以管理员身份运行：内核 CSwitch/采样 ETW 会话需要管理员权限，请以管理员身份启动 PerfAnalyzer。".into()
         },
+        ..Default::default()
     }
 }
 

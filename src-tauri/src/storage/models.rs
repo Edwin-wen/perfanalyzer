@@ -70,7 +70,7 @@ pub struct TraceSummary {
     pub data_notes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
     pub platform: String,
@@ -93,6 +93,30 @@ pub struct DeviceInfo {
     /// 是否找到 hdc。
     #[serde(default)]
     pub hdc_available: bool,
+    /// Linux：Perfetto tracebox 是否可用（录制）。
+    #[serde(default)]
+    pub perfetto_available: bool,
+    /// Linux：tracebox 录制是否具备所需权限（root 或 tracefs 可写）。
+    #[serde(default)]
+    pub perfetto_usable: bool,
+    /// Linux：trace-cmd 是否可用（降级录制）。
+    #[serde(default)]
+    pub trace_cmd_available: bool,
+    /// Linux：perf 是否可用（降级录制 / 采样）。
+    #[serde(default)]
+    pub perf_available: bool,
+    /// Linux：trace_processor_shell 是否可用（解析）。
+    #[serde(default)]
+    pub trace_processor_available: bool,
+    /// Linux：llvm-symbolizer 是否可用（符号还原）。
+    #[serde(default)]
+    pub symbolizer_available: bool,
+    /// Linux：当前是否可写 tracefs（调度 / 业务打点录制）。
+    #[serde(default)]
+    pub ftrace_writable: bool,
+    /// Linux：perf_event_paranoid 值（-1 表示无法读取）。
+    #[serde(default)]
+    pub perf_event_paranoid: i32,
     pub supported_extensions: Vec<String>,
     pub notes: String,
 }

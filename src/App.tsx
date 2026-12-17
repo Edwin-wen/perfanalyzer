@@ -540,7 +540,7 @@ export default function App() {
           } else if (payload.type === 'drop') {
             setDragging(false);
             const paths = payload.paths || [];
-            const trace = paths.find((p) => /\.(etl|trace|pftrace|perfetto-trace|ftrace|htrace)\/?$/i.test(p));
+            const trace = paths.find((p) => /\.(etl|trace|pftrace|perfetto-trace|ftrace|htrace|txt|dat|data|perf)\/?$/i.test(p) || /\.perf\.data$/i.test(p));
             if (trace) {
               setDroppedPath(trace);
             } else if (paths.length > 0) {
@@ -958,7 +958,7 @@ export default function App() {
           </div>
           <div className="min-w-0 leading-tight">
             <div className="truncate text-sm font-semibold tracking-tight text-slate-100">PerfAnalyzer</div>
-            <div className="truncate text-[9px] text-slate-500">Windows ETW / macOS xctrace / Android Perfetto / HarmonyOS hitrace · 性能诊断工作台</div>
+            <div className="truncate text-[9px] text-slate-500">Windows ETW / macOS xctrace / Linux Perfetto / Android Perfetto / HarmonyOS hitrace · 性能诊断工作台</div>
           </div>
         </div>
         <div className="flex min-w-0 flex-1 items-center justify-center gap-2 text-[11px] text-slate-400">
@@ -1109,7 +1109,7 @@ export default function App() {
         <div className="drop-overlay pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-sky-950/60 backdrop-blur-sm">
           <div className="rounded-2xl border-2 border-dashed border-sky-400/70 bg-slate-900/80 px-10 py-8 text-center shadow-2xl">
             <div className="text-sm font-medium text-sky-200">松开鼠标以载入 Trace 文件</div>
-            <div className="mt-1 text-[11px] text-slate-400">支持 Windows .etl、macOS .trace、Android .pftrace 与 HarmonyOS .ftrace/.htrace</div>
+            <div className="mt-1 text-[11px] text-slate-400">支持 Windows .etl、macOS .trace、Linux .pftrace/.perf.data/.ftrace.txt、Android .pftrace 与 HarmonyOS .ftrace/.htrace</div>
           </div>
         </div>
       ) : null}

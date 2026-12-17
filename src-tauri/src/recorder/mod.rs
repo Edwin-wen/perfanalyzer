@@ -1,5 +1,6 @@
 //! 平台录制器门面：
-//! - 宿主原生：Windows 使用原生 ETW（`windows` 模块），macOS 使用 `xcrun xctrace`（`apple` 模块）；
+//! - 宿主原生：Windows 使用原生 ETW（`windows` 模块），macOS 使用 `xcrun xctrace`（`apple` 模块），
+//!   Linux 使用 Perfetto tracebox / trace-cmd + perf / perf（`linux` 模块）；
 //! - 移动设备（跨宿主平台）：Android 使用 `adb + perfetto`（`android` 模块），HarmonyOS 使用 `hdc + hitrace`（`harmony` 模块）。
 //!
 //! `RecordOptions.target_device` 决定录制目标：
@@ -15,6 +16,9 @@ pub mod windows;
 #[cfg(target_os = "macos")]
 pub mod apple;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 pub mod android;
 pub mod device_tools;
 pub mod harmony;
@@ -29,14 +33,19 @@ mod native {
     pub use super::apple::*;
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod native {
+    pub use super::linux::*;
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod native {
     pub use super::unsupported::*;
 }
 
-/// 非 Windows / 非 macOS 平台占位：宿主原生录制与导入不可用，
+/// 非 Windows / macOS / Linux 平台占位：宿主原生录制与导入不可用，
 /// 但仍可通过 adb / hdc 录制与解析 Android / HarmonyOS Trace。
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub mod unsupported {
     use crate::storage::models::*;
     use anyhow::bail;
@@ -85,6 +94,7 @@ pub mod unsupported {
             hdc_available: false,
             supported_extensions: Vec::new(),
             notes: "当前宿主平台不支持本机原生录制：Windows 支持 .etl（ETW），macOS 支持 .trace（xcrun xctrace）；Android 设备可通过 adb + perfetto 录制 .pftrace，HarmonyOS 设备可通过 hdc + hitrace 录制 .ftrace。".into(),
+            ..Default::default()
         }
     }
 
@@ -166,7 +176,7 @@ pub fn get_device_info() -> DeviceInfo {
     info
 }
 
-/// 列出全部可录制目标：宿主原生（macOS host/sim/device 或 Windows 主机） + Android + HarmonyOS 设备。
+/// 列出全部可录制目标：宿主原生（macOS host/sim/device、Windows/Linux 主机） + Android + HarmonyOS 设备。
 pub fn list_record_targets() -> Vec<AppleTarget> {
     let mut targets = native::list_apple_targets();
     targets.extend(android::list_targets());
@@ -216,6 +226,8 @@ pub fn start_record(out_dir: &std::path::Path, options: &RecordOptions) -> anyho
 }
 
 pub fn active_from_start(start: &RecordStart) -> ActiveRecording {
+    // Linux 宿主原生录制器产出的 engine 以 "perfetto-tracebox" / "trace-cmd+perf" / "perf" 标识，
+    // 不会与移动设备的 "perfetto"（Android）/ "hitrace"（HarmonyOS）冲突，默认走 Native。
     match start.engine.as_str() {
         "perfetto" => ActiveRecording::Android(android::active_from_start(start)),
         "hitrace" => ActiveRecording::Harmony(harmony::active_from_start(start)),

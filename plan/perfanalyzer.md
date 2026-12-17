@@ -70,8 +70,8 @@
 * **HarmonyOS (`hdc` + `hitrace` / `hiprofiler_cmd`)**：
   * 修正 `hitrace` 用法：`hitrace --trace_begin` 为环形缓存模式，结束时必须执行 `--trace_dump -o <remote_path>` 和 `--trace_finish` 才会落盘，再通过 `hdc file recv` 拉取。
   * 若需同时采集用户态 CPU 调用栈与业务打点，采用 `hiprofiler_cmd` 下发组合配置（`ftrace-plugin` + `hiperf-plugin`），产出统一的 `.htrace` 容器文件。
-* **Linux (`perfetto` / `trace-cmd` + `perf`)**：
-  * 若目标机已部署 Perfetto `traced`，直接复用与 Android 相同的 Perfetto 配置采集 `.pftrace`（含 `/sys/kernel/tracing/trace_marker` 的 ftrace 事件）；否则使用 `trace-cmd record -e sched:sched_switch -e sched:sched_waking` 配合 `perf record -F 999 -g` 采集并转换。
+* **Linux (`perfetto` / `trace-cmd` + `perf`)** —— 已实现：
+  * 独立 Linux 桌面端使用 Perfetto `tracebox`（`--background-wait --txt` + pbtxt，采集 `sched_switch`/`sched_waking`/`ftrace/print`、`process_stats` 与可选 `linux.perf`），停止后产出 `.pftrace`；无 tracebox 时降级 `trace-cmd record -e sched:sched_switch -e sched:sched_waking -e ftrace:print` 配合 `perf record -F 99 -g -k CLOCK_BOOTTIME`，导入 `.trace.dat` 时自动合并同目录 `.perf.data`。ftrace 需 root/tracefs 写权限，perf 需 root 或 `perf_event_paranoid <= 2`；另提供纯 perf 采样引擎。
 * **iOS / macOS (`xcrun xctrace`)**：
   * **平台限制**：仅在 **macOS 宿主端**启用。调用 `xcrun xctrace record --template "Time Profiler" --instrument "Points of Interest" --attach <PID> --output output.trace`，确保同时录到 `os_signpost` 业务打点与 CPU 采样栈。在 Windows/Linux 宿主端该设备选项置灰并提示平台限制。
 
