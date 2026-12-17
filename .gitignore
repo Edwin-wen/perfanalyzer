@@ -4,6 +4,7 @@ node_modules/
 # Frontend build output
 dist/
 dist-ssr/
+release-artifacts/
 
 # Rust / Tauri build output
 src-tauri/target/
