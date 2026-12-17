@@ -223,7 +223,7 @@ export default function CenterPanel({
         <div>
           <h2 className="text-base font-semibold text-slate-200">尚未选择 Trace</h2>
           <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-500">
-            在左侧选择一条历史 Trace，或导入本地 <span className="font-mono text-slate-400">.etl</span> / <span className="font-mono text-slate-400">.trace</span> 文件；
+            在左侧选择一条历史 Trace，或导入本地 <span className="font-mono text-slate-400">.etl</span> / <span className="font-mono text-slate-400">.trace</span> / <span className="font-mono text-slate-400">.pftrace</span> / <span className="font-mono text-slate-400">.ftrace</span> 文件；
             没有录制环境时也可以点击「生成示例数据」直接体验完整的 AI 诊断流程。
           </p>
         </div>

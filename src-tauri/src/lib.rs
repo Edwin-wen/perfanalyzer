@@ -33,14 +33,20 @@ fn get_device_info() -> DeviceInfo {
 }
 
 #[tauri::command]
-fn list_processes() -> Vec<ProcessEntry> {
-    platform_rec::list_processes()
+fn list_processes(target_device: Option<String>) -> Vec<ProcessEntry> {
+    platform_rec::list_processes_for(target_device.as_deref())
 }
 
 /// 列出可录制目标（macOS 本机 / iOS 模拟器 / iOS 真机）；非 macOS 平台返回空列表。
 #[tauri::command]
 fn list_apple_targets() -> Vec<AppleTarget> {
     platform_rec::list_apple_targets()
+}
+
+/// 列出全部可录制目标：宿主原生目标 + 已连接的 Android / HarmonyOS 设备。
+#[tauri::command]
+fn list_record_targets() -> Vec<AppleTarget> {
+    platform_rec::list_record_targets()
 }
 
 /// 在录制开始后执行用户提供的启动命令（Windows 下交给 cmd.exe 解析整条命令行）。
@@ -94,8 +100,25 @@ fn launch_startup_command(command: &str) -> std::result::Result<(), String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn launch_startup_command(_command: &str) -> std::result::Result<(), String> {
-    Err("当前版本仅支持在 Windows / macOS 上执行启动命令。".into())
+fn launch_startup_command(command: &str) -> std::result::Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg(command);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动命令执行失败：{e}"))?;
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    match child.try_wait() {
+        Ok(Some(status)) if !status.success() => Err(format!(
+            "启动命令执行失败（退出码 {}），请检查命令是否正确：{}",
+            status.code().unwrap_or(-1),
+            command
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -266,6 +289,19 @@ fn import_trace(
                 return Err("Windows .etl 解析仅在 Windows 宿主端支持；macOS 请导入 .trace 录制包。".into());
             }
         }
+        "pftrace" | "perfetto-trace" | "ftrace" | "htrace" => {
+            let opts = crate::parser::perfetto::ParseOptions {
+                target_fps: request.target_fps,
+                target_pid: request.target_pid,
+                process_name_patterns: request.process_name_patterns.clone(),
+                symbol_paths: request.symbol_paths.clone(),
+                llvm_symbolizer: request.llvm_symbolizer.clone(),
+            };
+            crate::parser::perfetto::parse_perfetto_trace(&source, &opts, |stage, pct, msg| {
+                progress(stage, scale(stage, pct).clamp(0.0, 0.95), msg);
+            })
+            .map_err(|e| e.to_string())?
+        }
         "trace" => {
             #[cfg(target_os = "macos")]
             {
@@ -286,15 +322,15 @@ fn import_trace(
             }
         }
         _ => {
-            let supported = if cfg!(windows) {
+            let native = if cfg!(windows) {
                 "Windows .etl"
             } else if cfg!(target_os = "macos") {
-                "macOS .trace"
+                "macOS/iOS .trace"
             } else {
-                "无"
+                "无本机原生录制"
             };
             return Err(format!(
-                "不支持的文件类型 .{ext}；当前平台支持：{supported}。"
+                "不支持的文件类型 .{ext}；支持：{native}、Android .pftrace/.perfetto-trace、HarmonyOS .ftrace/.htrace。"
             ));
         }
     };
@@ -464,6 +500,7 @@ pub fn run() {
             stop_record,
             cancel_record,
             list_apple_targets,
+            list_record_targets,
             import_trace,
             build_mock_trace,
             get_trace_summary,

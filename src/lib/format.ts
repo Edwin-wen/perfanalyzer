@@ -142,6 +142,12 @@ export function platformLabel(platform: string): string {
       return 'macOS';
     case 'ios':
       return 'iOS';
+    case 'android':
+      return 'Android';
+    case 'harmony':
+    case 'harmonyos':
+    case 'ohos':
+      return 'HarmonyOS';
     default:
       return platform;
   }

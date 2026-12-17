@@ -81,20 +81,34 @@ pub struct DeviceInfo {
     /// macOS 宿主端 xcrun xctrace 是否可用（非 macOS 恒为 false）。
     #[serde(default)]
     pub xctrace_available: bool,
+    /// 是否存在可用的 Android 设备（adb + perfetto）。
+    #[serde(default)]
+    pub android_available: bool,
+    /// 是否存在可用的 HarmonyOS 设备（hdc + hitrace）。
+    #[serde(default)]
+    pub harmony_available: bool,
+    /// 是否找到 adb。
+    #[serde(default)]
+    pub adb_available: bool,
+    /// 是否找到 hdc。
+    #[serde(default)]
+    pub hdc_available: bool,
     pub supported_extensions: Vec<String>,
     pub notes: String,
 }
 
-/// 可录制目标（macOS 本机 / 已启动的 iOS 模拟器 / 已连接或离线的 iOS 真机）。
+/// 可录制目标（macOS 本机 / 已启动的 iOS 模拟器 / 已连接或离线的 iOS 真机 /
+/// Android 设备 / HarmonyOS 设备）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleTarget {
-    /// 传给 RecordOptions.target_device 的标识：host / sim:<udid> / device:<udid>。
+    /// 传给 RecordOptions.target_device 的标识：
+    /// host / sim:<udid> / device:<udid> / adb:<serial> / hdc:<id>。
     pub id: String,
     pub name: String,
-    /// macos | ios-simulator | ios-device
+    /// host | ios-simulator | ios-device | android | harmony
     pub kind: String,
-    /// macos | ios
+    /// macos | ios | android | harmony
     pub platform: String,
     #[serde(default)]
     pub udid: Option<String>,
@@ -129,7 +143,8 @@ pub struct RecordOptions {
     /// 性能文件（.etl / .trace）存放目录；为空时使用应用默认目录。
     #[serde(default)]
     pub output_dir: Option<String>,
-    /// Apple 录制目标：host（本机 macOS）、sim:<udid>（iOS 模拟器）、device:<udid>（iOS 真机）。
+    /// 录制目标：host（本机 macOS）、sim:<udid>（iOS 模拟器）、device:<udid>（iOS 真机）、
+    /// adb:<serial>（Android 设备）、hdc:<id>（HarmonyOS 设备）。
     #[serde(default)]
     pub target_device: Option<String>,
 }
@@ -159,6 +174,12 @@ pub struct ImportRequest {
     pub file_path: String,
     #[serde(default)]
     pub pdb_search_paths: Vec<String>,
+    /// Android/HarmonyOS 符号目录（unstripped .so 所在目录或文件路径），供 llvm-symbolizer 使用。
+    #[serde(default)]
+    pub symbol_paths: Vec<String>,
+    /// 可选 llvm-symbolizer 可执行文件路径；为空时自动探测。
+    #[serde(default)]
+    pub llvm_symbolizer: Option<String>,
     #[serde(default)]
     pub target_fps: Option<f64>,
     #[serde(default)]
@@ -245,7 +266,7 @@ pub struct ParsedSample {
     pub stack: Vec<SymbolFrame>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub struct SymbolFrame {
     pub module: String,

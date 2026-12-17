@@ -46,9 +46,29 @@ type RecState = 'idle' | 'starting' | 'recording' | 'stopping';
 
 function parsePdbPaths(text: string): string[] {
   return text
-    .split(';')
+    .split(/[;\r\n]+/)
     .map((s) => s.trim().replace(/^"+|"+$/g, ''))
     .filter(Boolean);
+}
+
+/** 读取目标所属平台：android / harmony / native。 */
+function targetPlatform(target: AppleTarget | null, hostPlatform: string): 'android' | 'harmony' | 'native' {
+  if (target) {
+    const p = (target.platform || '').toLowerCase();
+    if (p === 'android' || target.kind === 'android') return 'android';
+    if (p === 'harmony' || p === 'harmonyos' || p === 'ohos' || target.kind === 'harmony') return 'harmony';
+    return 'native';
+  }
+  return hostPlatform === 'windows' || hostPlatform === 'macos' ? 'native' : 'native';
+}
+
+/** 当前录制目标输出文件扩展名（用于文案提示）。 */
+function outputLabelOf(kind: 'android' | 'harmony' | 'native', hostPlatform: string): string {
+  if (kind === 'android') return '.pftrace';
+  if (kind === 'harmony') return '.ftrace';
+  if (hostPlatform === 'windows') return 'ETL';
+  if (hostPlatform === 'macos') return '.trace';
+  return 'Trace';
 }
 
 /** 解析进程名正则过滤配置：每行或用分号分隔，多个正则之间为 OR。 */
@@ -97,9 +117,10 @@ export default function LeftPanel(props: LeftPanelProps) {
   const platform = (device?.platform || '').toLowerCase();
   const isWindows = platform === 'windows';
   const isMacos = platform === 'macos';
-  const platformSupported = isWindows || isMacos;
+  const nativeSupported = isWindows || isMacos;
+  const hasMobileTargets = !!(device?.androidAvailable || device?.harmonyAvailable);
 
-  /* ---------------- Apple targets (macOS host / iOS simulator / physical iOS) ---------------- */
+  /* ---------------- record targets (macOS host / iOS / Android / HarmonyOS) ---------------- */
   const [appleTargets, setAppleTargets] = useState<AppleTarget[]>([]);
   const [selectedTargetDevice, setSelectedTargetDevice] = useState<string>(() => {
     try {
@@ -109,6 +130,10 @@ export default function LeftPanel(props: LeftPanelProps) {
     }
   });
   const selectedTarget = appleTargets.find((t) => t.id === selectedTargetDevice) ?? null;
+  const targetKind = targetPlatform(selectedTarget, platform);
+  const outputLabel = outputLabelOf(targetKind, platform);
+  const targetIsMobile = targetKind === 'android' || targetKind === 'harmony';
+  const platformSupported = nativeSupported || hasMobileTargets || targetIsMobile;
 
   useEffect(() => {
     try {
@@ -119,25 +144,40 @@ export default function LeftPanel(props: LeftPanelProps) {
   }, [selectedTargetDevice]);
 
   useEffect(() => {
-    if (!isMacos) {
-      setAppleTargets([]);
-      return;
+    if (!device) return;
+    if (!nativeSupported && !hasMobileTargets) {
+      // 仍然请求一次，避免 Linux 等宿主连接移动设备时列表为空
     }
     let disposed = false;
     void (async () => {
       try {
-        const list = await api.listAppleTargets();
+        let list: AppleTarget[] = [];
+        try {
+          list = await api.listRecordTargets();
+        } catch {
+          list = isMacos ? await api.listAppleTargets() : [];
+        }
         if (disposed) return;
         const items = Array.isArray(list) ? list : [];
         setAppleTargets(items);
-        if (items.length > 0) {
-          setSelectedTargetDevice((prev) => {
-            const cur = items.find((t) => t.id === prev);
-            if (cur && cur.available) return prev;
-            const host = items.find((t) => t.id === 'host' && t.available);
-            return host?.id ?? items[0].id;
-          });
-        }
+        const hasHost = nativeSupported;
+        setSelectedTargetDevice((prev) => {
+          const cur = items.find((t) => t.id === prev);
+          if (cur && cur.available) return prev;
+          if (!prev || prev === 'host' || prev.startsWith('adb:') || prev.startsWith('hdc:')) {
+            // 保留 host（若宿主原生支持），否则选择第一个可用目标
+            if (hasHost && (prev === 'host' || !prev)) return 'host';
+          }
+          const host = items.find((t) => t.id === 'host' && t.available);
+          if (host) return host.id;
+          const avail = items.find((t) => t.available);
+          if (avail) return avail.id;
+          // 之前选中的移动设备已断开且宿主原生也不可用时，回落为空（不把失效的 adb:/hdc: 传给录制器）。
+          if (prev && (prev.startsWith('adb:') || prev.startsWith('hdc:'))) {
+            return hasHost ? 'host' : '';
+          }
+          return prev ?? (hasHost ? 'host' : '');
+        });
       } catch (e) {
         if (!disposed) setProcError(`读取录制目标失败：${errText(e)}`);
       }
@@ -145,7 +185,14 @@ export default function LeftPanel(props: LeftPanelProps) {
     return () => {
       disposed = true;
     };
-  }, [isMacos]);
+  }, [device?.platform, device?.androidAvailable, device?.harmonyAvailable, device?.adbAvailable, device?.hdcAvailable, device?.xctraceAvailable, nativeSupported, hasMobileTargets, isMacos]);
+
+  // 目标变化时重置引擎选择为 auto，避免保留不适用于新目标的引擎
+  useEffect(() => {
+    setEngine('auto');
+    setSelectedPid(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTargetDevice]);
 
   /* ---------------- processes ---------------- */
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
@@ -170,14 +217,15 @@ export default function LeftPanel(props: LeftPanelProps) {
   }, [processFilterText]);
 
   const loadProcesses = async () => {
-    if (!platformSupported) {
+    if (!platformSupported && !selectedTarget) {
       setProcesses([]);
       return;
     }
     setProcLoading(true);
     setProcError(null);
     try {
-      const list = await api.listProcesses();
+      const target = selectedTargetDevice.trim();
+      const list = await api.listProcesses(target || null);
       setProcesses(Array.isArray(list) ? list : []);
     } catch (e) {
       setProcError(errText(e));
@@ -188,9 +236,9 @@ export default function LeftPanel(props: LeftPanelProps) {
 
   useEffect(() => {
     if (!device) return;
-    if (platformSupported) void loadProcesses();
+    if (platformSupported || selectedTarget) void loadProcesses();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [device?.platform]);
+  }, [device?.platform, selectedTargetDevice]);
 
   const filteredProcesses = useMemo(() => {
     const q = procFilter.trim().toLowerCase();
@@ -305,14 +353,24 @@ export default function LeftPanel(props: LeftPanelProps) {
   }, [recState, sessionStartedAt]);
 
   const engineUsable = (e: RecordEngine): boolean => {
-    if (!device || !platformSupported) return false;
+    if (!device) return false;
+    if (targetKind === 'android') {
+      if (e !== 'auto' && e !== 'perfetto') return false;
+      return !!(selectedTarget?.available ?? device.androidAvailable);
+    }
+    if (targetKind === 'harmony') {
+      if (e !== 'auto' && e !== 'hitrace' && !e.startsWith('hitrace:')) return false;
+      return !!(selectedTarget?.available ?? device.harmonyAvailable);
+    }
+    if (!nativeSupported) return false;
     if (isMacos) {
-      if (e === 'wpr' || e === 'xperf') return false;
+      if (e === 'wpr' || e === 'xperf' || e === 'perfetto' || e === 'hitrace') return false;
       return !!device.xctraceAvailable;
     }
     if (e === 'auto') return device.wprUsable || device.xperfAvailable;
     if (e === 'wpr') return device.wprUsable;
-    return device.xperfAvailable;
+    if (e === 'xperf') return device.xperfAvailable;
+    return false;
   };
 
   const handleStart = async () => {
@@ -342,7 +400,7 @@ export default function LeftPanel(props: LeftPanelProps) {
         startupCommand: command || null,
         durationSecs: durationSecs > 0 ? durationSecs : null,
         outputDir: targetDir || null,
-        targetDevice: isMacos ? selectedTargetDevice : null,
+        targetDevice: selectedTargetDevice.trim() || null,
       });
       setActiveEngine(res.engine);
       setOutputPath(res.outputPath);
@@ -421,7 +479,7 @@ export default function LeftPanel(props: LeftPanelProps) {
   const runImport = async (filePathOverride?: string) => {
     const filePath = (filePathOverride ?? importFilePath).trim();
     if (!filePath) {
-      notify('error', `请先选择或拖入一个 ${isMacos ? '.trace 录制包' : '.etl 文件'}`);
+      notify('error', '请先选择或拖入一个 Trace 文件（.etl / .trace / .pftrace / .ftrace / .htrace）');
       return;
     }
     if (importing) return;
@@ -436,9 +494,11 @@ export default function LeftPanel(props: LeftPanelProps) {
     setImportProgress({ stage: 'preparing', percent: 0, message: '准备导入…' });
     try {
       const fpsNum = Number(targetFps);
+      const symbolPaths = parsePdbPaths(pdbText);
       const request = {
         filePath,
-        pdbSearchPaths: parsePdbPaths(pdbText),
+        pdbSearchPaths: symbolPaths,
+        symbolPaths,
         targetFps: Number.isFinite(fpsNum) && fpsNum > 0 ? fpsNum : null,
         // 填写进程名正则过滤后，以正则过滤为准，忽略上方单选 PID
         targetPid: activeProcessFilters.length > 0 ? null : selectedPid,
@@ -455,6 +515,29 @@ export default function LeftPanel(props: LeftPanelProps) {
       notify('error', `导入失败：${errText(e)}`);
     } finally {
       setImporting(false);
+    }
+  };
+
+  const pickTraceFile = async () => {
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: '选择 Trace 文件',
+        filters: [
+          { name: '所有支持的 Trace', extensions: ['etl', 'trace', 'pftrace', 'perfetto-trace', 'ftrace', 'htrace'] },
+          { name: 'Windows ETW', extensions: ['etl'] },
+          { name: 'Android Perfetto', extensions: ['pftrace', 'perfetto-trace'] },
+          { name: 'HarmonyOS hitrace', extensions: ['ftrace', 'htrace'] },
+          { name: 'Apple xctrace（选择 .trace 包内的文件，或使用“选择目录”）', extensions: ['trace'] },
+        ],
+      });
+      if (typeof selected === 'string' && selected) {
+        setImportFilePath(selected);
+        setImportError(null);
+      }
+    } catch (e) {
+      notify('error', `打开文件选择框失败：${errText(e)}`);
     }
   };
 
@@ -512,7 +595,7 @@ export default function LeftPanel(props: LeftPanelProps) {
     if (!droppedPath) return;
     if (/\.etl\/?$/i.test(droppedPath)) {
       if (!isWindows) {
-        notify('error', 'Windows .etl 解析仅在 Windows 宿主端支持；macOS 请拖入 .trace 录制包');
+        notify('error', 'Windows .etl 解析仅在 Windows 宿主端支持');
       } else {
         setImportFilePath(droppedPath.replace(/\/+$/, ''));
         setImportError(null);
@@ -526,8 +609,12 @@ export default function LeftPanel(props: LeftPanelProps) {
         setImportError(null);
         notify('info', '已接收拖入的 .trace 录制包，点击「导入并分析」开始解析');
       }
+    } else if (/\.(pftrace|perfetto-trace|ftrace|htrace)\/?$/i.test(droppedPath)) {
+      setImportFilePath(droppedPath.replace(/\/+$/, ''));
+      setImportError(null);
+      notify('info', '已接收拖入的移动端 Trace 文件，点击「导入并分析」开始解析');
     } else {
-      notify('error', `仅支持拖入 ${isMacos ? '.trace 录制包' : '.etl 文件'}`);
+      notify('error', '仅支持拖入 .etl / .trace / .pftrace / .ftrace / .htrace 文件');
     }
     onDroppedConsumed();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -596,8 +683,24 @@ export default function LeftPanel(props: LeftPanelProps) {
                     {device.xctraceAvailable ? 'xctrace 录制已启用' : 'xctrace 不可用'}
                   </Badge>
                 ) : (
-                  <Badge className="border border-slate-700 bg-slate-800 text-slate-400">平台受限</Badge>
+                  <Badge className="border border-slate-700 bg-slate-800 text-slate-400">宿主原生录制受限</Badge>
                 )}
+                {device.androidAvailable ? (
+                  <Badge className="border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                    Android 设备已连接
+                  </Badge>
+                ) : null}
+                {device.harmonyAvailable ? (
+                  <Badge className="border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                    HarmonyOS 设备已连接
+                  </Badge>
+                ) : null}
+                {device.adbAvailable && !device.androidAvailable ? (
+                  <Badge className="border border-amber-500/30 bg-amber-500/10 text-amber-300">adb 已找到</Badge>
+                ) : null}
+                {device.hdcAvailable && !device.harmonyAvailable ? (
+                  <Badge className="border border-amber-500/30 bg-amber-500/10 text-amber-300">hdc 已找到</Badge>
+                ) : null}
                 {isWindows ? (
                   <Badge
                     className={
@@ -640,6 +743,26 @@ export default function LeftPanel(props: LeftPanelProps) {
                   </div>
                 </div>
               ) : null}
+              {(device.adbAvailable || device.androidAvailable || device.hdcAvailable || device.harmonyAvailable) ? (
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  {device.adbAvailable || device.androidAvailable ? (
+                    <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+                      <span className="text-slate-500">Android (adb)</span>
+                      <span className={device.androidAvailable ? 'text-emerald-300' : 'text-amber-300'}>
+                        {device.androidAvailable ? '设备就绪' : '无可用设备'}
+                      </span>
+                    </div>
+                  ) : null}
+                  {device.hdcAvailable || device.harmonyAvailable ? (
+                    <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2 py-1">
+                      <span className="text-slate-500">HarmonyOS (hdc)</span>
+                      <span className={device.harmonyAvailable ? 'text-emerald-300' : 'text-amber-300'}>
+                        {device.harmonyAvailable ? '设备就绪' : '无可用设备'}
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               {device.supportedExtensions?.length > 0 ? (
                 <div className="text-[10px] text-slate-500">
                   支持格式：{device.supportedExtensions.map((e) => `.${e.replace(/^\./, '')}`).join(' ')}
@@ -647,7 +770,7 @@ export default function LeftPanel(props: LeftPanelProps) {
               ) : null}
               {!platformSupported ? (
                 <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-relaxed text-amber-200">
-                  当前平台暂不支持录制与解析：Windows 支持 .etl（ETW），macOS 支持 .trace（xcrun xctrace）。你仍可点击「生成示例数据」体验分析流程。
+                  当前宿主无本机原生录制能力：Windows 支持 .etl（ETW），macOS 支持 .trace（xcrun xctrace）；连接 Android / HarmonyOS 设备后可通过 adb + perfetto / hdc + hitrace 录制。你仍可点击「生成示例数据」体验分析流程。
                 </div>
               ) : null}
               {device.notes ? (
@@ -669,12 +792,12 @@ export default function LeftPanel(props: LeftPanelProps) {
               ? `进程过滤：${activeProcessFilters.join('；')}`
               : selectedProcess
                 ? `已选：${selectedProcess.name} (PID ${selectedProcess.pid})`
-                : isMacos
-                  ? '未指定进程（全系统录制）'
+                : targetIsMobile
+                  ? '未指定进程（录制设备级事件，导入时可按进程过滤）'
                   : '未指定进程（全系统录制）'
           }
           right={
-            <IconButton title="刷新进程列表" onClick={() => void loadProcesses()} disabled={procLoading || !platformSupported}>
+            <IconButton title="刷新进程列表" onClick={() => void loadProcesses()} disabled={procLoading || (!platformSupported && !targetIsMobile)}>
               {procLoading ? (
                 <Spinner className="h-3 w-3" />
               ) : (
@@ -686,8 +809,8 @@ export default function LeftPanel(props: LeftPanelProps) {
           }
         />
         <div className="space-y-2 px-3 pb-3">
-          {!platformSupported ? (
-            <EmptyHint>当前平台不支持进程枚举。</EmptyHint>
+          {!platformSupported && !targetIsMobile ? (
+            <EmptyHint>当前平台不支持进程枚举；请选择 Android / HarmonyOS 设备或使用进程过滤。</EmptyHint>
           ) : (
             <>
               <input
@@ -712,7 +835,13 @@ export default function LeftPanel(props: LeftPanelProps) {
                   }`}
                 >
                   <span>
-                    {isMacos ? '不指定进程（全系统录制 / 模拟器请选宿主进程）' : '不指定进程（全系统录制）'}
+                    {targetKind === 'android'
+                      ? '不指定进程（按设备录制，导入时可按进程过滤）'
+                      : targetKind === 'harmony'
+                        ? '不指定进程（hitrace 为设备级录制，导入时可按进程过滤）'
+                        : isMacos
+                          ? '不指定进程（全系统录制 / 模拟器请选宿主进程）'
+                          : '不指定进程（全系统录制）'}
                   </span>
                   {selectedPid == null ? <span className="text-sky-400">●</span> : null}
                 </button>
@@ -739,6 +868,13 @@ export default function LeftPanel(props: LeftPanelProps) {
                 ) : null}
                 {!procLoading && filteredProcesses.length === 0 && processes.length > 0 ? (
                   <div className="px-2 py-2 text-[11px] text-slate-500">没有匹配的进程</div>
+                ) : null}
+                {!procLoading && processes.length === 0 && procError == null ? (
+                  <div className="px-2 py-2 text-[11px] leading-relaxed text-slate-500">
+                    {targetKind === 'harmony'
+                      ? '未获取到设备进程列表：hitrace 为设备级录制，可在导入时填写进程名正则过滤。'
+                      : '未获取到进程列表：请确认设备已连接且 adb/hdc 可用，或在导入时填写进程名正则过滤。'}
+                  </div>
                 ) : null}
               </div>
               <div className="rounded border border-slate-800 bg-slate-900/40 px-2 py-1.5">
@@ -775,7 +911,15 @@ export default function LeftPanel(props: LeftPanelProps) {
       <div className="border-b border-slate-800/80">
         <SectionTitle
           title="实时录制"
-          subtitle={isMacos ? 'xcrun xctrace 录制 .trace，并可执行启动命令与定时录制' : '可执行启动命令并定时录制，停止后生成 .etl 导入'}
+          subtitle={
+            targetKind === 'android'
+              ? 'adb + perfetto 录制 .pftrace（atrace + sched + 采样），可执行启动命令与定时录制'
+              : targetKind === 'harmony'
+                ? 'hdc + hitrace 录制 .ftrace（sched + trace_marker），可执行启动命令与定时录制'
+                : isMacos
+                  ? 'xcrun xctrace 录制 .trace，并可执行启动命令与定时录制'
+                  : '可执行启动命令并定时录制，停止后生成 .etl 导入'
+          }
         />
         <div className="space-y-2 px-3 pb-3">
           <div className="flex items-center gap-2">
@@ -789,7 +933,18 @@ export default function LeftPanel(props: LeftPanelProps) {
               disabled={recState !== 'idle'}
               className="flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-500/70 disabled:opacity-50"
             >
-              {isMacos ? (
+              {targetKind === 'android' ? (
+                <>
+                  <option value="auto">perfetto（atrace + sched + 采样）</option>
+                  <option value="perfetto">perfetto</option>
+                </>
+              ) : targetKind === 'harmony' ? (
+                <>
+                  <option value="auto">hitrace（sched + graphic + ohos + app + ace + binder）</option>
+                  <option value="hitrace">hitrace</option>
+                  <option value="hitrace:sched,graphic,ohos,app,ace">hitrace: 自定义类别（sched,graphic,ohos,app,ace）</option>
+                </>
+              ) : isMacos ? (
                 <>
                   <option value="auto">xctrace（Time Profiler + POI）</option>
                   <option value="xctrace">xctrace</option>
@@ -804,7 +959,7 @@ export default function LeftPanel(props: LeftPanelProps) {
             </select>
           </div>
 
-          {isMacos ? (
+          {(isMacos || appleTargets.length > 0 || targetIsMobile) ? (
             <div>
               <label className="mb-1 block text-[11px] text-slate-500" htmlFor="record-target-device">
                 录制目标
@@ -816,7 +971,16 @@ export default function LeftPanel(props: LeftPanelProps) {
                 disabled={recState !== 'idle' || appleTargets.length === 0}
                 className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-sky-500/70 disabled:opacity-50"
               >
-                {appleTargets.length === 0 ? <option value="host">本机 macOS（host）</option> : null}
+                {appleTargets.length === 0 ? (
+                  <option value="host">
+                    {isMacos ? '本机 macOS（host）' : isWindows ? '本机 Windows（host）' : '本机（host）'}
+                  </option>
+                ) : null}
+                {nativeSupported && appleTargets.every((t) => t.id !== 'host') ? (
+                  <option value="host">
+                    {isMacos ? '本机 macOS（host）' : isWindows ? '本机 Windows（host）' : '本机（host）'}
+                  </option>
+                ) : null}
                 {appleTargets.map((t) => (
                   <option key={t.id} value={t.id} disabled={!t.available}>
                     {t.name}
@@ -826,11 +990,11 @@ export default function LeftPanel(props: LeftPanelProps) {
               </select>
               {selectedTarget?.detail ? (
                 <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{selectedTarget.detail}</p>
-              ) : (
+              ) : isMacos ? (
                 <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
-                  选择本机 macOS 或已启动的 iOS 模拟器；模拟器录制使用宿主 all-processes + simctl 日志，请从上方进程列表选中模拟器内 App 的宿主进程。物理设备需连接并配对（当前功能未验证）。
+                  选择本机 macOS、已启动的 iOS 模拟器或已连接的 Android / HarmonyOS 设备；模拟器录制使用宿主 all-processes + simctl 日志，请从上方进程列表选中模拟器内 App 的宿主进程。物理设备需连接并配对（当前功能未验证）。
                 </p>
-              )}
+              ) : null}
               {selectedTarget && !selectedTarget.available ? (
                 <div className="mt-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">
                   该目标当前不可用：{selectedTarget.detail || '设备离线或未连接'}
@@ -849,18 +1013,26 @@ export default function LeftPanel(props: LeftPanelProps) {
               onChange={(e) => setStartupCommand(e.target.value)}
               disabled={recState !== 'idle'}
               placeholder={
-                isMacos
-                  ? '例如：/tmp/perfmark_apple_client 或 xcrun simctl launch booted com.example.app'
-                  : '例如："C:\Program Files\App\app.exe" --arg'
+                targetKind === 'android'
+                  ? '例如：adb -s <serial> shell am start -n com.example.app/.MainActivity'
+                  : targetKind === 'harmony'
+                    ? '例如：hdc shell aa start -a EntryAbility -b com.example.app'
+                    : isMacos
+                      ? '例如：/tmp/perfmark_apple_client 或 xcrun simctl launch booted com.example.app'
+                      : '例如："C:\Program Files\App\app.exe" --arg'
               }
               autoComplete="off"
               spellCheck={false}
               className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70 disabled:opacity-50"
             />
             <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
-              {isMacos
-                ? '宿主目标：由 xctrace --launch -- 直接托管启动（简单路径命令自动 exec）；模拟器/真机目标：通过 /bin/sh -c 执行该命令。留空则按所选目标录制（宿主无目标时全系统）。'
-                : '点击「开始录制」后执行该命令；支持带参数与引号的完整命令行，留空则只录制系统事件。'}
+              {targetKind === 'android'
+                ? '点击「开始录制」后由宿主 sh 执行该命令（如 adb shell am start ... 或 adb shell /data/local/tmp/client）；留空则录制设备级 perfetto Trace。建议先在设备上启动被测应用，再开始录制。'
+                : targetKind === 'harmony'
+                  ? '点击「开始录制」后由宿主 sh 执行该命令（如 hdc shell aa start ...）；留空则录制设备级 hitrace Trace。'
+                  : isMacos
+                    ? '宿主目标：由 xctrace --launch -- 直接托管启动（简单路径命令自动 exec）；模拟器/真机目标：通过 /bin/sh -c 执行该命令。留空则按所选目标录制（宿主无目标时全系统）。'
+                    : '点击「开始录制」后执行该命令；支持带参数与引号的完整命令行，留空则只录制系统事件。'}
             </p>
           </div>
 
@@ -907,7 +1079,13 @@ export default function LeftPanel(props: LeftPanelProps) {
               </button>
             </div>
             <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
-              录制的 {isMacos ? '.trace 录制包（及同名 .signposts.ndjson / record.json）' : '.etl 性能文件'}将保存在此目录；留空使用应用默认目录，支持绝对路径。
+              录制的 {targetKind === 'android'
+                ? '.pftrace（adb + perfetto 拉取到本地）'
+                : targetKind === 'harmony'
+                  ? '.ftrace（hdc + hitrace 拉取到本地）'
+                  : isMacos
+                    ? '.trace 录制包（及同名 .signposts.ndjson / record.json）'
+                    : '.etl 性能文件'}将保存在此目录；留空使用应用默认目录，支持绝对路径。
             </p>
           </div>
 
@@ -917,13 +1095,19 @@ export default function LeftPanel(props: LeftPanelProps) {
             </div>
           ) : device && !engineUsable(engine) ? (
             <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">
-              {isMacos
-                ? 'xcrun xctrace 不可用（请安装 Xcode 或 Command Line Tools）。'
-                : engine === 'wpr'
-                  ? 'WPR 不可用（可能需要管理员权限或 Windows 版本不支持）。'
-                  : engine === 'xperf'
-                    ? 'xperf 不可用（请安装 Windows Performance Toolkit）。'
-                    : 'WPR 与 xperf 均不可用，无法录制。'}
+              {targetKind === 'android'
+                ? 'Android 录制不可用：请确认已安装 adb、设备已连接并开启 USB 调试、设备上存在 perfetto。'
+                : targetKind === 'harmony'
+                  ? 'HarmonyOS 录制不可用：请确认已安装 hdc、设备已连接且设备上存在 hitrace。'
+                  : isMacos
+                    ? 'xcrun xctrace 不可用（请安装 Xcode 或 Command Line Tools）。'
+                    : engine === 'wpr'
+                      ? 'WPR 不可用（可能需要管理员权限或 Windows 版本不支持）。'
+                      : engine === 'xperf'
+                        ? 'xperf 不可用（请安装 Windows Performance Toolkit）。'
+                        : engine === 'perfetto' || (engine && engine.startsWith('hitrace'))
+                          ? '请先在「录制目标」中选择可用的 Android / HarmonyOS 设备。'
+                          : 'WPR 与 xperf 均不可用，无法录制。'}
             </div>
           ) : null}
 
@@ -965,7 +1149,7 @@ export default function LeftPanel(props: LeftPanelProps) {
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
                 </span>
                 {recState === 'stopping' || (remainingSec != null && remainingSec <= 0)
-                  ? `正在停止并生成 ${isMacos ? '.trace' : 'ETL'}…`
+                  ? `正在停止并生成 ${outputLabel}…`
                   : '录制中'}
               </span>
               <span className="flex items-baseline gap-2 font-mono text-rose-100">
@@ -1002,7 +1186,7 @@ export default function LeftPanel(props: LeftPanelProps) {
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {importing ? <Spinner className="h-3 w-3" /> : null}
-                {isMacos ? '导入此 Trace' : '导入此 ETL'}
+                {`导入此 ${outputLabel === '.trace' ? 'Trace' : outputLabel}`}
               </button>
             </div>
           ) : null}
@@ -1019,35 +1203,45 @@ export default function LeftPanel(props: LeftPanelProps) {
       <div className="border-b border-slate-800/80">
         <SectionTitle
           title="导入 Trace"
-          subtitle={isMacos ? '选择或拖入 .trace 录制包，配置目标帧率' : '选择或拖入 .etl，配置符号目录与目标帧率'}
+          subtitle="选择或拖入 .etl / .trace / .pftrace / .ftrace，配置符号目录与目标帧率"
         />
         <div className="space-y-2 px-3 pb-3">
           <div className="flex items-center gap-1.5">
             <input
               value={importFilePath}
               onChange={(e) => setImportFilePath(e.target.value)}
-              placeholder={isMacos ? '.trace 录制包路径（目录，也可拖入窗口）' : '.etl 文件路径（也可拖入窗口）'}
+              placeholder=".etl / .trace / .pftrace / .ftrace 文件路径（也可拖入窗口）"
               className="min-w-0 flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
             />
             <button
               type="button"
-              onClick={() => void pickEtl()}
+              onClick={() => void pickTraceFile()}
               className="shrink-0 rounded border border-slate-700 bg-slate-800/70 px-2 py-1.5 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white"
             >
-              {isMacos ? '选择目录' : '选择文件'}
+              选择文件
             </button>
+            {isMacos ? (
+              <button
+                type="button"
+                onClick={() => void pickEtl()}
+                className="shrink-0 rounded border border-slate-700 bg-slate-800/70 px-2 py-1.5 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white"
+                title="选择 .trace 录制包目录"
+              >
+                .trace 目录
+              </button>
+            ) : null}
           </div>
 
           {isMacos ? (
             <div className="rounded border border-slate-800 bg-slate-900/40 px-2 py-1.5 text-[10px] leading-relaxed text-slate-500">
               macOS 使用 xcrun xctrace 导出 Time Profiler / Thread State Trace 并调用 atos 符号化，
-              无需 PDB 目录；二进制缺失时回退为「模块+偏移」。
+              无需 PDB 目录；二进制缺失时回退为「模块+偏移」。导入 Android / HarmonyOS Trace 时，下方目录可作为 unstripped .so 搜索目录（llvm-symbolizer 符号化）。
             </div>
-          ) : (
+          ) : null}
           <div>
             <div className="mb-1 flex items-center justify-between">
               <label className="text-[11px] text-slate-500" htmlFor="pdb-paths">
-                PDB 符号目录（; 分隔）
+                {isWindows ? 'PDB 符号目录（; 分隔）' : '符号目录（unstripped .so / PDB，; 分隔）'}
               </label>
               <button
                 type="button"
@@ -1062,11 +1256,19 @@ export default function LeftPanel(props: LeftPanelProps) {
               value={pdbText}
               onChange={(e) => setPdbText(e.target.value)}
               rows={2}
-              placeholder="例如：C:\Symbols;D:\build\out\Debug"
+              placeholder={
+                isWindows
+                  ? '例如：C:\Symbols;D:\build\out\Debug'
+                  : '例如：/path/to/unstripped-libs（Android/HarmonyOS perf 采样符号化目录）'
+              }
               className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
             />
+            {!isWindows ? (
+              <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                Android/HarmonyOS 的 perf 采样调用栈若缺少符号，将用 llvm-symbolizer 按此目录中的 unstripped .so（按模块 basename 匹配）还原；未找到时回退为「模块+偏移」。
+              </p>
+            ) : null}
           </div>
-          )}
 
           <div className="flex items-center gap-2">
             <label className="w-14 shrink-0 text-[11px] text-slate-500" htmlFor="target-fps">

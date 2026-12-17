@@ -113,6 +113,10 @@ pub fn get_device_info() -> DeviceInfo {
         wpr_available: wpr,
         xperf_available: xperf,
         xctrace_available: false,
+        android_available: false,
+        harmony_available: false,
+        adb_available: false,
+        hdc_available: false,
         supported_extensions: vec!["etl".into()],
         notes: if admin {
             "Windows ETW 已就绪：使用原生 Kernel Logger + PerfMark 用户会话录制，自动合并 ETL。".into()

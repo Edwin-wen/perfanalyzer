@@ -148,6 +148,10 @@ pub fn get_device_info() -> DeviceInfo {
         wpr_available: false,
         xperf_available: false,
         xctrace_available: ok,
+        android_available: false,
+        harmony_available: false,
+        adb_available: false,
+        hdc_available: false,
         supported_extensions: vec!["trace".into()],
         notes: if ok {
             "macOS 录制已就绪：使用 xcrun xctrace（Time Profiler + Points of Interest；单进程目标附加 Thread State Trace）录制 .trace，并通过 log stream 采集 PointsOfInterest signpost 日志。支持导入外部 .trace 录制包。全系统/模拟器录制不含 Thread State Trace（避免 dylib 重叠导致 trace 无法导出），CPU% 由采样权重估算。".into()

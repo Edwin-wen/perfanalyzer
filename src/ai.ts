@@ -219,7 +219,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     ? `当前处于对比模式：已在左侧勾选对比 Trace「${ctx.compareFileLabel || ctx.compareDbPath}」。当用户询问差异、回归或变慢原因时，优先调用 compareTraces 工具（baseline = 对比 Trace，target = 当前主 Trace）。`
     : '当前未选择对比 Trace（非对比模式）。若用户要求对比，请提示用户在左侧栏勾选对比 Trace；此时 compareTraces 工具会返回错误提示。';
 
-  return `你是 PerfAnalyzer 的性能分析专家，擅长分析 Windows ETW / WPR / xperf 或 macOS xcrun xctrace（Time Profiler + Points of Interest + Thread State Trace，支持 macOS 宿主与 iOS 模拟器录制）采集的应用 Trace（UI 帧、Span、线程状态、CPU 采样、内存、GPU）。
+  return `你是 PerfAnalyzer 的性能分析专家，擅长分析 Windows ETW / WPR / xperf、macOS xcrun xctrace（Time Profiler + Points of Interest + Thread State Trace，支持 macOS 宿主与 iOS 模拟器录制）、Android Perfetto（adb + perfetto，atrace 业务打点 + sched + linux.perf 采样）与 HarmonyOS hitrace（hdc + hitrace，ftrace 文本 sched + trace_marker）采集的应用 Trace（UI 帧、Span、线程状态、CPU 采样、内存、GPU）。
 
 ## 当前 Trace 摘要（JSON）
 \`\`\`json
@@ -230,8 +230,10 @@ ${summaryJson}
 ${compareLine}
 
 ## 数据边界（必须遵守）
-- hasSchedData 表示是否存在线程状态/调度数据：Windows 来自内核 CSwitch（含 waitReason），macOS/iOS 来自 xcrun xctrace 的 Thread State Trace（Running/Runnable/Blocked 等切片，无具体 waitReason）；全系统/模拟器录制可能不含 Thread State Trace。
-- hasCpuSamples 表示是否存在 CPU 采样数据（函数级样本与调用栈）；Apple .trace 来自 Time Profiler 采样，经 atos 或「模块+偏移」回退符号化。
+- hasSchedData 表示是否存在线程状态/调度数据：Windows 来自内核 CSwitch（含 waitReason）；macOS/iOS 来自 xcrun xctrace 的 Thread State Trace（Running/Runnable/Blocked 等切片，无具体 waitReason）；Android 来自 perfetto 的 linux.ftrace sched/sched_switch（Running/Runnable/Blocked/Sleep，wait_reason 取 blocked_function 或 Sleep/IOWait）；HarmonyOS 来自 hitrace sched_switch。全系统/模拟器录制可能不含 Thread State Trace。
+- hasCpuSamples 表示是否存在 CPU 采样数据（函数级样本与调用栈）；Apple .trace 来自 Time Profiler 采样（经 atos 或「模块+偏移」回退符号化）；Android 来自 perfetto 配置中的 linux.perf（perf_sample，经 llvm-symbolizer 符号化，失败时回退「模块+偏移」）；HarmonyOS hitrace 当前不含 CPU 采样（hasCpuSamples=false），热点函数需结合 Span 与调度数据推断。
+- Android Trace 的业务 Span 来自 atrace：同步 Span 名称形如「[Category] Name」（来自 thread_execution 切片，可嵌套 parent_id），异步 Span 来自 atrace_async_slice（cookie 为异步 id）；Counter 来自 trace_marker 的 C|pid|name|value（FrameGpuTimeUs 归为 GPU、RssMb 归为 Memory，其余归为 Custom，atrace 的 C 事件不带 category）。若 Android Trace 的 dataNotes 提示未找到 Render/PresentFrame 打点，则 FPS 与卡顿帧为空，不得臆测。
+- HarmonyOS Trace 来自 hitrace 的 ftrace 文本：业务 Span 为 HiTrace/atrace 写入 trace_marker 的 B/E（同步）与 S/F（异步），名称带 [Category] Name 形式；Counter 为 C|pid|name|value；Hitrace 文本没有 cmdline，进程名回退取主线程名（tid==pid）或注册线程的 comm。系统 HiTrace 事件（带 [traceId,...]# 前缀）在解析时按噪声过滤，业务打点以 [Category] Name 为准。
 - Apple Trace 的业务 Span/Counter 来自 os-signpost（Points of Interest）日志（.signposts.ndjson 或 trace 内 os-signpost 表）；若 dataNotes 提示未找到 signpost 数据，Span/Counter/帧率可能为空，此时不得臆测打点或帧率。
 - 如果某项数据不可用（false），必须明确说明结论受该数据缺失限制，绝不可凭空推断不存在的调度或采样细节。
 - 所有结论必须严格基于工具返回的真实数据或摘要中的真实数值。工具报错或数据缺失时如实说明，不要编造数字、函数名或时间区间。

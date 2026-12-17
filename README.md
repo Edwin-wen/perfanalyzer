@@ -1,6 +1,6 @@
 # PerfAnalyzer
 
-客户端性能分析器（Tauri v2 + React + Rust + DuckDB）。支持 **Windows ETW（`.etl`）** 与 **macOS / iOS 模拟器（xcrun xctrace `.trace`）** 的录制、解析、入库与 AI 诊断闭环；Android/Linux/HarmonyOS 保留了界面提示与代码边界，暂未启用。
+客户端性能分析器（Tauri v2 + React + Rust + DuckDB）。支持 **Windows ETW（`.etl`）**、**macOS / iOS 模拟器（xcrun xctrace `.trace`）**、**Android（adb + perfetto `.pftrace`）** 与 **HarmonyOS（hdc + hitrace `.ftrace/.htrace`）** 的录制、解析、入库与 AI 诊断闭环；Linux 保留平台边界占位。
 
 详细使用说明见 [使用文档.md](./使用文档.md)。
 
@@ -12,7 +12,9 @@
 | macOS 宿主 | ✅ `xcrun xctrace record`（Time Profiler + Points of Interest；单进程目标附加 Thread State Trace）+ `log stream` | ✅ `.trace`（`xcrun xctrace export` + `atos` 符号化） | `xctrace` 需安装 Xcode / Command Line Tools |
 | iOS 模拟器 | ✅ 宿主 `--all-processes` + `xcrun simctl spawn <UDID> log stream` | ✅ `.trace`（平台记为 `ios`，按目标宿主进程过滤） | 不启用 Thread State Trace（`--all-processes` 与 TST 在模拟器运行时会导致 trace 无法导出）；需先启动 App 并在进程列表选中其宿主进程 |
 | iOS 物理真机 | ⚠️ 已预留 `--device <UDID>` 代码路径 | ✅ 可导入 `.trace` | **未连接真机验证**；离线设备在目标下拉框中置灰 |
-| 其他平台 | ❌ | ❌ | 界面与后端返回明确提示 |
+| Android 设备（模拟器/真机） | ✅ `adb shell perfetto --background --txt`（atrace + sched + `linux.perf` 采样） | ✅ `.pftrace` / `.perfetto-trace`（Perfetto `trace_processor_shell` Sidecar + `llvm-symbolizer` 符号化） | 需 adb、设备上存在 `perfetto`（实测 Android 16 模拟器 `/system/bin/perfetto` v49）；写入 `/data/misc/perfetto-traces/` 后拉取 |
+| HarmonyOS 设备 | ✅ `hdc shell hitrace --trace_begin/--trace_finish`（sched/graphic/ohos/app/ace/binder） | ✅ `.ftrace` / `.htrace`（`trace_processor_shell` 解析 ftrace 文本 + 业务打点过滤） | 需 hdc、设备上存在 `hitrace`（实测 Mate 60 Pro / HarmonyOS 26，`/bin/hitrace`）；系统级录制，导入时按进程过滤 |
+| Linux 宿主 | ❌ | ⚠️ 仅可导入 `.pftrace` / `.ftrace`（若有 Sidecar） | 本机原生录制未启用 |
 
 ## 功能一览
 
@@ -20,6 +22,9 @@
 * **macOS / iOS 模拟器录制（Apple）**：`xcrun xctrace record --template 'Time Profiler' --instrument 'Points of Interest' [--instrument 'Thread State Trace'] --output <session>.trace`，同时用宿主 `log stream --style ndjson --signpost --predicate 'category == "PointsOfInterest"'`（模拟器：`xcrun simctl spawn <UDID> log stream ...`）采集 signpost 到同名 `<session>.signposts.ndjson`，并写 `<session>.record.json` sidecar（目标 pid/平台/日志路径）。停止录制向 xctrace 发送 SIGINT 等待写盘。`xctrace` 因本机统一日志系统异常可能以退出码 2 结束，但 `.trace` 仍有效，录制器以 `Trace1.run` 是否生成判定成败。
 * **Apple Trace 解析与符号化**：`xcrun xctrace export` 导出 ToC、`time-profile`、`thread-state`、`os-signpost` 表；解析 `<session>.signposts.ndjson`（或 trace 内 `os-signpost` 表）还原同步/异步 Span 与 Counter；对十六进制帧按 binary 的 path/arch/load-addr 调用 `xcrun atos` 批量符号化，缺失二进制时回退 `模块+偏移`。线程状态来自 Thread State Trace（非内核 CSwitch），无 TST 时 CPU% 由采样权重估算。
 * **ETL 解析与符号还原**：`ProcessTrace` + 回调解析 PerfMark `Span`/`AsyncSpan`/`Counter`、CSwitch 线程状态、SampledProfile 采样与 StackWalk 栈、ImageLoad 模块；通过 `DbgHelp`（`SymInitializeW`/`SymLoadModuleExW`/`SymFromAddrW`）结合本地 PDB 目录与 `_NT_SYMBOL_PATH` 还原符号，缺失时回退 `module+0xoffset`。
+* **Android 录制（adb + perfetto）**：通过 `adb shell perfetto --background --txt -c - -o /data/misc/perfetto-traces/<session>.pftrace` 下发文本配置（`linux.ftrace`：`sched/sched_switch`、`sched/sched_waking`、`ftrace/print`，atrace 类别 `gfx/view/sched/dalvik/binder_driver`，`atrace_apps` 匹配目标 cmdline 或 `*`；`linux.process_stats`；`linux.perf` 500Hz 采样调用栈），停止时 `kill -INT` 后 `adb exec-out cat` 拉取到本地并清理远端文件。支持 `startup_command`（宿主 sh 执行，如 `adb shell am start ...`）与定时录制。
+* **HarmonyOS 录制（hdc + hitrace）**：通过 `hdc shell hitrace --trace_begin --buffer_size 32768 <categories>` 开始采集，停止时 `hitrace --trace_finish -o /data/local/tmp/<session>.ftrace <categories>` 后 `hdc file recv` 拉取。默认类别 `sched graphic ohos app ace binder`，可在引擎选择 `hitrace:sched,graphic,ohos,app,ace` 自定义。`hiprofiler_cmd` 的 `ftrace-plugin` 在本机设备始终报 `unknown plugin`，未作为主路径。
+* **Android / HarmonyOS 解析与符号化**：调用 `trace_processor_shell`（Sidecar，位于 `src-tauri/binaries/`，可用 `PA_TRACE_PROCESSOR` 覆盖；macOS 打包时作为资源随应用分发）一次加载 trace 并执行标准 SQL，提取业务 Span（Android atrace 的 `thread_execution` 同步区间 + `atrace_async_slice` 异步区间含 cookie；Harmony 的 HiTrace `B/E`、`S/F`、`C` 事件滤除系统噪声后保留 `[Category] Name`）、`thread_state`（Running/Runnable/Blocked/Sleep，wait_reason 取 blocked_function 或 Sleep/IOWait）、`counter`（FrameGpuTimeUs→GPU、RssMb→Memory、其余→Custom）、`perf_sample` + `stack_profile_*` 调用栈。未符号化帧按模块 basename 在符号目录查找 unstripped `.so` 并调用 `llvm-symbolizer --inlines` 批量还原，失败回退 `模块+0x偏移`。
 * **DuckDB 标准化入库**：`trace_meta`、`threads`、`spans`、`counters`、`thread_states`、`callstacks`、`cpu_samples`、`system_metrics`、`frame_janks` 共 9 张表，导入完成生成并缓存 2KB 体检摘要 JSON。
 * **5 个只读 AI 诊断工具**（全部输出限制在 8KB 以内）：
   * `analyze_time_window`：区间内慢 Span、线程状态占比与等待原因 Top3、Top 10 采样调用栈。
@@ -27,7 +32,7 @@
   * `correlate_metric_spike`：CPU/内存/FPS/GPU 异常拐点前后关联 Span、Counter 与调用栈。
   * `compare_traces`：两份 Trace 的 Span 耗时 Delta 与热点函数变化。
   * `run_readonly_sql`：只读 DuckDB SQL 兜底（禁多语句/写操作/外部文件访问，外层包 `LIMIT 50`）。
-* **React 三栏 AI 诊断工作台**：设备与录制、进程选择、ETL 拖拽/选择导入（进度 Channel）、PDB 目录配置、历史记录与对比模式；全局体检卡片与异常锚点一键诊断；基于 Vercel AI SDK v5 的自定义 `baseUrl`/`apiKey`/`model` 多步工具调用，`fullStream` 驱动工具调用折叠胶囊，Markdown 诊断报告渲染、导出与本地打开。
+* **React 三栏 AI 诊断工作台**：设备与录制（含 Android / HarmonyOS 设备目标选择）、进程选择、ETL / `.trace` / `.pftrace` / `.ftrace` 拖拽/选择导入（进度 Channel）、PDB/符号目录配置、历史记录与对比模式；全局体检卡片与异常锚点一键诊断；基于 Vercel AI SDK v5 的自定义 `baseUrl`/`apiKey`/`model` 多步工具调用，`fullStream` 驱动工具调用折叠胶囊，Markdown 诊断报告渲染、导出与本地打开。
 * **合成示例数据**：界面可一键生成 Mock Trace（包含 Sleep 阻塞卡顿、CPU 计算卡顿、异步 Span、计数器、采样栈），无真实录制时也可联调界面与 AI。
 
 ## 快速开始
@@ -49,6 +54,11 @@ npm run tauri build      # 打包（macOS 平台配置：tauri.macos.conf.json�
 ```
 
 仅前端构建：`npm run build`；仅后端检查：`cd src-tauri && cargo check`。
+
+Android / HarmonyOS 录制需要宿主具备对应工具（可加入 PATH，或设置 `PA_ADB_PATH` / `PA_HDC_PATH` 显式指定）：
+
+- Android：Android SDK Platform Tools 的 `adb`，设备开启 USB 调试；解析另需 `src-tauri/binaries/trace_processor_shell-<target-triple>`（或设置 `PA_TRACE_PROCESSOR`）；符号化建议安装 NDK 的 `llvm-symbolizer`（或设置 `PA_LLVM_SYMBOLIZER`）。
+- HarmonyOS：HarmonyOS SDK 的 `hdc`（如 `~/ENV/OpenHarmonySdk/26.0.0/toolchains/hdc`）；设备需存在 `hitrace`。
 
 ## macOS / Apple 使用说明
 
@@ -80,6 +90,40 @@ npm run tauri build      # 打包（macOS 平台配置：tauri.macos.conf.json�
 - Thread State Trace 提供 Running/Runnable/Blocked/Preempted/Idle 等切片，**没有** Windows 内核 CSwitch 的 `waitReason`；Blocked 的 `wait_reason` 为空。全系统/模拟器录制不含 TST，`hasSchedData=false`，CPU% 由采样权重估算并在 notes 说明。
 - 物理 iOS 设备（`xcrun xctrace --device <UDID>`）**未连接真机验证**；目标下拉框会列出设备并按配对/隧道状态置灰不可用项。
 - 本机模拟器录制 time-profile 对 `perfmark_sim_client` 采样数较少（采样只捕获到少量主线程样本），但 signpost Span/Counter、采样样本、热点函数与 atos 符号化端到端验证通过。
+
+## Android 设备使用说明（adb + perfetto）
+
+1. 连接设备并确认 `adb devices` 中状态为 `device`；左栏「设备环境」会显示 Android 设备就绪，「录制目标」下拉出现 `xxx（Android 设备）`（值为 `adb:<serial>`）。
+2. 建议先在设备上启动待测应用（或在「启动命令」填写 `adb -s <serial> shell am start -n <pkg>/<activity>`），点击「开始录制」。录制器下发 Perfetto 配置：`linux.ftrace`（sched_switch / sched_waking / ftrace/print，atrace 类别 gfx/view/sched/dalvik/binder_driver，`atrace_apps` 为目标进程完整 cmdline，未知时用 `*`）、`linux.process_stats`、`linux.perf`（500Hz 全核采样，调用栈 scope 为目标 cmdline）。
+3. 应用运行 2 秒以上后点击「停止录制」，录制器向 perfetto 发送 `SIGINT`，等待落盘后 `adb exec-out cat` 拉取 `/data/misc/perfetto-traces/<session>.pftrace` 到本地并删除远端文件。
+4. 点击「导入此 Trace」；解析器调用 `trace_processor_shell` 提取：
+   - 业务 Span：SDK 的 atrace 同步区间（`thread_execution` 轨道，名称 `[Category] Name`，支持嵌套 parent_id）与异步区间（`atrace_async_slice`，cookie 为异步 id）；
+   - Counter：`FrameGpuTimeUs`（GPU）、`RssMb`（Memory）及自定义 `C|pid|name|value`；
+   - 线程状态：状态映射为 Running/Runnable/Blocked/Sleep（wait_reason 取 blocked_function 或 Sleep/IOWait）；
+   - CPU 采样：`perf_sample` + `stack_profile_callsite/frame/mapping`。
+5. 符号化：若采样栈有未符号化帧，按模块名（如 `libfoo.so`）在「符号目录」（PDB/符号目录输入框，分号或换行分隔）查找 unstripped `.so`，调用 NDK 的 `llvm-symbolizer`（或 `PA_LLVM_SYMBOLIZER`）批量还原；找不到时回退 `模块+0x偏移`。
+6. 导入后如需只看目标进程，在「进程名正则过滤」填应用包名/进程名/完整 cmdline（如 `perfmark_android_client` 或 `pmclient`）。注意 Android 进程名可能是完整路径（如 `/data/local/tmp/perfmark_android_client`），过滤会同时匹配进程名、cmdline 与线程名。
+
+实测注意：
+
+- `perfetto` 输出必须写 `/data/misc/perfetto-traces/`（写 `/data/local/tmp` 会 Permission denied）；
+- `atrace_apps` 必须匹配 `/proc/<pid>/cmdline` 完整路径或 `*`；只写 basename（如 `pmclient`）抓不到应用事件；
+- 模拟器上 `linux.perf` 在目标进程刚启动时偶发 `callstack_id` 为空（`unwind_error` 为 UNWIND_ERROR），等应用运行 1–2 秒后再停止可获得带调用栈的样本（本机验证：运行约 2 秒后 653 个样本中 26 条不同调用栈可还原 `main`、`prof::Init` 等符号）；
+- 目标进程需在开始录制时已存在，才能把 `atrace_apps` 与 `linux.perf` scope 绑定到其 cmdline；若要录应用启动阶段请用 `*` 并在导入时过滤（本实现未解析时优先绑定已知进程，未知时使用 `*`）。
+
+## HarmonyOS 设备使用说明（hdc + hitrace）
+
+1. 连接设备并确认 `hdc list targets` 可见设备；左栏「设备环境」显示 HarmonyOS 设备就绪，「录制目标」出现 `HUAWEI Mate 60 Pro（...）（HarmonyOS 设备）`（值为 `hdc:<id>`）。
+2. 点击「开始录制」：录制器执行 `hdc -t <id> shell hitrace --trace_begin --buffer_size 32768 sched graphic ohos app ace binder`；如需自定义类别，在「录制引擎」选择 `hitrace: 自定义类别` 或通过 `hitrace:sched,graphic,ohos,app,ace` 形式（引擎选择器已内置常用示例）。
+3. 运行应用（或在「启动命令」填写 `hdc shell aa start -a EntryAbility -b <bundle>` 等，由宿主 sh 执行）后点击「停止录制」：`hitrace --trace_finish -o /data/local/tmp/<session>.ftrace <categories>` 后 `hdc file recv` 拉取到本地 `.ftrace`，并删除远端文件。
+4. 导入解析：`trace_processor_shell` 解析 ftrace 文本（sched_switch → thread_state，tracing_mark_write → slice/counter）；业务 Span 取 `[Category] Name` 形式的 HiTrace/atrace 打点，自动滤除带 `[traceId,spanId,flags]#` 前缀的系统 HiTrace 噪声（如 `UV_TRACE`、`NotifyLooperIdleStart` 等）。
+5. 进程名回退：ftrace 文本没有 cmdline，`process.name` 为空；解析器回退取主线程（tid==pid）的 comm 或首线程名作为进程名。因此导入时「进程名正则过滤」应填应用进程名/主线程名（如 `com.example.app` 的主线程 comm）。
+
+已知限制（如实说明）：
+
+- hitrace 采集的是设备级 ftrace 文本，**不含 perf CPU 采样**（`hasCpuSamples=false`），无法定位未插桩函数热点；CPU% 来自线程状态 Running 聚合；
+- 本机（Mate 60 Pro / HarmonyOS 26）实测 shell 用户无法执行 `/data` 下自编译二进制（`/data` 挂载为 nosuid，`/mnt/debugtmp` 无权限，musl loader 也 Permission denied），因此 HarmonyOS 的 SDK 测试客户端（`examples/harmony-sdk-client/main.cpp`）未能在此设备上运行；录制器与解析器已通过系统级 hitrace（含 `tracing_mark_write` 的 HiTrace 事件、sched_switch、合成标准打点样本）端到端验证；
+- `hiprofiler_cmd` 的 `ftrace-plugin` 配置在本机设备始终报 `unknown plugin: ftrace-plugin`（`hiprofiler_cmd -l` 却列出该插件名），未作为主路径；后续如需 perf 采样可继续验证 hiprofiler。
 
 ## 录制与导入流程
 
@@ -119,6 +163,45 @@ PA_TEST_SIM_UDID=54A021FD-0982-4B0E-AAA5-74356CFC4267 PA_TEST_SIM_CLIENT=/tmp/pe
   cargo test --test apple_e2e optional_simulator_recording_e2e -- --nocapture
 ```
 
+Android / HarmonyOS（跨平台测试，不依赖设备也可跑合成 ParseTrace 入库/摘要/查询）：
+
+```bash
+cd src-tauri
+cargo test --test mobile_e2e                     # 合成 Android Trace 闭环 + 可选设备测试自动跳过
+# 可选：解析已有 Android / HarmonyOS Trace
+PA_TEST_ANDROID_TRACE=/tmp/pa_perf.pftrace cargo test --test mobile_e2e optional_parse_android_trace_file -- --nocapture
+PA_TEST_HARMONY_TRACE=/tmp/pa_h2.ftrace cargo test --test mobile_e2e optional_parse_harmony_trace_file -- --nocapture
+# 可选：真实 Android 录制端到端（模拟器 emulator-5554，客户端已推送为 /data/local/tmp/perfmark_android_client）
+PA_TEST_ANDROID_DEVICE=emulator-5554 \
+PA_TEST_ANDROID_CMD="adb -s emulator-5554 shell /data/local/tmp/perfmark_android_client" \
+PA_TEST_ANDROID_PROCESS="perfmark_android_client" \
+PA_TEST_ANDROID_SYMBOL_DIR=/tmp \
+  cargo test --test mobile_e2e optional_real_android_recording -- --nocapture
+# 可选：真实 HarmonyOS 录制端到端
+PA_TEST_HARMONY_DEVICE=FMR0223C13000138 \
+  cargo test --test mobile_e2e optional_real_harmony_recording -- --nocapture
+```
+
+Android 测试客户端源码见 `examples/android-sdk-client/main.cpp`（使用 `profiler_sdk` 的 atrace 打点）：编译命令
+
+```bash
+NDK=$HOME/ENV/AndroidSdk/ndk/27.1.12297006
+$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android28-clang++ -std=c++17 -O2 \
+  -I profiler_sdk/include profiler_sdk/src/profiler_core.cpp profiler_sdk/src/backend_android.cpp \
+  examples/android-sdk-client/main.cpp -ldl -static-libstdc++ -o /tmp/perfmark_android_client
+adb push /tmp/perfmark_android_client /data/local/tmp/perfmark_android_client
+```
+
+HarmonyOS 测试客户端源码见 `examples/harmony-sdk-client/main.cpp`（使用 `OH_HiTrace_*`）。本机无法在设备执行自编译二进制（见上），仅保留源码与交叉编译说明：
+
+```bash
+OHOS=$HOME/ENV/OpenHarmonySdk/26.0.0
+$OHOS/native/llvm/bin/aarch64-unknown-linux-ohos-clang++ -std=c++17 -O2 --target=aarch64-linux-ohos \
+  --sysroot=$OHOS/native/sysroot \
+  -I profiler_sdk/include profiler_sdk/src/profiler_core.cpp profiler_sdk/src/backend_harmony.cpp \
+  examples/harmony-sdk-client/main.cpp -lhitrace_ndk.z -o /tmp/perfmark_harmony_client
+```
+
 Windows profiler_sdk 测试客户端示例见 `examples/windows-sdk-client/`；Apple 测试客户端见 `examples/apple-sdk-client/`。
 
 ## 目录结构
@@ -133,8 +216,12 @@ src-tauri/                  Tauri Rust 后端
   src/recorder/mod.rs       平台录制器门面
   src/recorder/windows.rs   Windows ETW 录制器
   src/recorder/apple.rs     macOS / iOS 模拟器 xctrace 录制器
+  src/recorder/android.rs   Android adb + perfetto 录制器
+  src/recorder/harmony.rs   HarmonyOS hdc + hitrace 录制器
+  src/recorder/device_tools.rs 跨平台外部工具探测、设备枚举与进程列表工具
   src/parser/etw_windows.rs ETL 解析与 DbgHelp 符号还原
   src/parser/xctrace.rs     .trace 解析（xctrace export / signpost / atos 符号化）
+  src/parser/perfetto.rs    .pftrace/.ftrace/.htrace 解析（trace_processor_shell + llvm-symbolizer）
   src/storage/              DuckDB schema/写入/摘要与 5 个查询工具
   src/mock.rs               合成示例 Trace
   tests/                    后端测试
@@ -142,7 +229,7 @@ src-tauri/                  Tauri Rust 后端
 
 ## 说明与限制
 
-* 平台支持范围见上方矩阵：Windows `.etl` 与 macOS/iOS 模拟器 `.trace` 已验证；iOS 物理真机录制未验证；Android/Linux/HarmonyOS 未启用。
+* 平台支持范围见上方矩阵：Windows `.etl`、macOS/iOS 模拟器 `.trace`、Android `.pftrace`（模拟器实测）与 HarmonyOS `.ftrace`（Mate 60 Pro 实测系统级 hitrace）已验证；iOS 物理真机录制未验证；HarmonyOS SDK 测试客户端因设备权限限制未能在设备运行，仅验证了系统级 hitrace 与合成业务打点解析；Linux 宿主原生录制未启用，但 Android/HarmonyOS 录制与 `.pftrace`/`.ftrace` 解析由桌面宿主跨平台支持。
 * 录制前若系统已有其它工具创建的 `NT Kernel Logger` 会话，程序会尝试停止并重试一次；仍失败时请关闭冲突工具（如 WPR/xperf/WPA 实时录制）后重试。
 * 在部分环境（如 WPR 报 `Cannot change thread mode after it is set`）下 `wpr.exe` 无法正常启停，因此本实现改用原生 ETW API 双会话 + `xperf -merge`，该路径已在 Windows 10 19045 上验证通过。
 * 未采集到调度（CSwitch）或 CPU 采样数据时，摘要会在 `dataNotes` 明确标注，AI 系统提示要求模型不得臆测缺失维度。

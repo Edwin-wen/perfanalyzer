@@ -77,12 +77,22 @@ pub fn build_summary(conn: &Connection, db_path: &str) -> Result<TraceSummary> {
     if !has_sched_data {
         if platform == "macos" || platform == "ios" {
             data_notes.push("未采集到线程状态数据（xctrace Thread State Trace）：无法计算 cpu_time_ms / wait_time_ms，也无法区分 Running/Runnable/Blocked。".into());
+        } else if platform == "android" {
+            data_notes.push("未采集到线程调度数据（perfetto linux.ftrace sched_switch）：无法计算 cpu_time_ms / wait_time_ms，也无法区分 Running/Runnable/Blocked。".into());
+        } else if platform == "harmony" || platform == "harmonyos" {
+            data_notes.push("未采集到线程调度数据（hitrace sched_switch）：无法计算 cpu_time_ms / wait_time_ms，也无法区分 Running/Runnable/Blocked。".into());
         } else {
             data_notes.push("未采集到线程调度（CSwitch）数据：无法计算 cpu_time_ms / wait_time_ms，也无法区分 Running/Runnable/Blocked。".into());
         }
     }
     if !has_cpu_samples {
-        data_notes.push("未采集到 CPU 采样调用栈数据：无法定位未插桩函数热点。".into());
+        if platform == "android" {
+            data_notes.push("未采集到 CPU 采样调用栈数据（perfetto linux.perf / perf_sample）：无法定位未插桩函数热点。".into());
+        } else if platform == "harmony" || platform == "harmonyos" {
+            data_notes.push("未采集到 CPU 采样调用栈数据（hitrace ftrace 文本不含 perf 采样）：无法定位未插桩函数热点。".into());
+        } else {
+            data_notes.push("未采集到 CPU 采样调用栈数据：无法定位未插桩函数热点。".into());
+        }
     }
     if avg_fps.is_none() {
         data_notes.push("未找到 Render/PresentFrame 帧打点：FPS 与卡顿帧为空。".into());
