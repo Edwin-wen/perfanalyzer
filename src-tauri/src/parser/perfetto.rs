@@ -104,6 +104,23 @@ pub fn find_trace_processor() -> Option<PathBuf> {
                     }
                 }
             }
+            // Linux deb / AppImage：/usr/lib/<package_name>/binaries/（Tauri resource_dir 布局）。
+            if cfg!(target_os = "linux") {
+                if let Some(prefix) = dir.parent() {
+                    for pkg in ["perfanalyzer", "PerfAnalyzer"] {
+                        let d = prefix.join("lib").join(pkg).join("binaries");
+                        candidates.push(d.join("trace_processor_shell"));
+                        if let Ok(rd) = std::fs::read_dir(&d) {
+                            for e in rd.flatten() {
+                                let name = e.file_name().to_string_lossy().to_string();
+                                if name.starts_with("trace_processor_shell") {
+                                    candidates.push(e.path());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // macOS .app bundle：Contents/MacOS/<exe> 与 Contents/Resources/（含 binaries 子目录）。
             if let Some(contents) = dir.parent() {
                 for rel in ["Resources", "resources"] {

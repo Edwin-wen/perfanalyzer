@@ -63,8 +63,10 @@ Linux 环境要求：Linux x64/arm64、Rust stable、Node.js 18+、Tauri 2 Linux
 npm install
 scripts/fetch-perfetto.sh                 # 下载 Perfetto v59.1 tracebox / trace_processor_shell 到 src-tauri/binaries/（可按需修改版本/架构）
 npm run tauri dev        # 开发运行
-npm run tauri build      # 打包（Linux 平台配置：tauri.linux.conf.json，输出 deb / appimage）
+npm run tauri build      # 打包（Linux 平台配置：tauri.linux.conf.json，输出 deb / appimage，并随包携带 Perfetto 工具）
 ```
+
+GitHub Actions 自动打包：`.github/workflows/build-linux.yml` 在 push 到 master 或推送 `v*` tag 时构建 `PerfAnalyzer_<version>_amd64.deb`、`PerfAnalyzer_<version>_amd64.AppImage` 与 `PerfAnalyzer_<version>_x86_64-portable.tar.gz`（便携包内含 `perfanalyzer` 与 `binaries/trace_processor_shell`、`binaries/tracebox`）；`tauri build` 前会执行 `scripts/fetch-perfetto.sh` 校验并准备 Perfetto 工具，因此本地打包 Linux 版本前也需要先运行该脚本。`llvm-symbolizer` 不随包分发，用于符号还原时由系统安装（`llvm` / Android NDK）或通过 `PA_LLVM_SYMBOLIZER` 指定。
 
 Linux 外部工具查找顺序（环境变量优先）：
 

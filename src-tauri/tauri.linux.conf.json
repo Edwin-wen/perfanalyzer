@@ -1,6 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["deb", "appimage"]
+    "targets": ["deb", "appimage"],
+    "resources": {
+      "binaries/trace_processor_shell": "binaries/trace_processor_shell",
+      "binaries/tracebox": "binaries/tracebox"
+    }
   }
 }

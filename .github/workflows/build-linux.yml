@@ -1,0 +1,145 @@
+name: Build Linux Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux x64 (deb + AppImage + portable)
+    # 使用 Ubuntu 22.04 构建，产物对较新的 glibc 发行版保持兼容
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Tauri Linux dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libfuse2
+
+      - name: Fetch Perfetto tools
+        run: |
+          set -euo pipefail
+          bash scripts/fetch-perfetto.sh v59.1 linux-amd64
+          file src-tauri/binaries/trace_processor_shell
+          file src-tauri/binaries/tracebox
+          test -x src-tauri/binaries/trace_processor_shell
+          test -x src-tauri/binaries/tracebox
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri app (Linux release + deb/AppImage bundles)
+        run: npx tauri build --target "$TARGET" --bundles deb,appimage
+
+      - name: Collect release artifacts
+        run: |
+          set -euo pipefail
+
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          BUNDLE_DIR="src-tauri/target/${TARGET}/release/bundle"
+          BIN="src-tauri/target/${TARGET}/release/perfanalyzer"
+
+          DEB=$(find "${BUNDLE_DIR}/deb" -maxdepth 1 -name '*.deb' -print | head -n 1)
+          APPIMAGE=$(find "${BUNDLE_DIR}/appimage" -maxdepth 1 -name '*.AppImage' -print | head -n 1)
+
+          if [ -z "$DEB" ] || [ ! -f "$DEB" ]; then
+            echo "deb package not found in ${BUNDLE_DIR}/deb" >&2
+            exit 1
+          fi
+          if [ -z "$APPIMAGE" ] || [ ! -f "$APPIMAGE" ]; then
+            echo "AppImage not found in ${BUNDLE_DIR}/appimage" >&2
+            exit 1
+          fi
+          if [ ! -x "$BIN" ]; then
+            echo "Linux executable not found: $BIN" >&2
+            exit 1
+          fi
+
+          mkdir -p release-artifacts
+
+          cp "$DEB" "release-artifacts/PerfAnalyzer_${VERSION}_amd64.deb"
+          cp "$APPIMAGE" "release-artifacts/PerfAnalyzer_${VERSION}_amd64.AppImage"
+
+          # 便携包：主程序 + Perfetto 工具（binaries/ 子目录，应用启动时自动查找）+ 文档
+          STAGE="release-artifacts/portable/PerfAnalyzer-${VERSION}"
+          mkdir -p "$STAGE/binaries"
+          cp "$BIN" "$STAGE/perfanalyzer"
+          cp src-tauri/binaries/trace_processor_shell "$STAGE/binaries/trace_processor_shell"
+          cp src-tauri/binaries/tracebox "$STAGE/binaries/tracebox"
+          chmod +x "$STAGE/perfanalyzer" "$STAGE/binaries/trace_processor_shell" "$STAGE/binaries/tracebox"
+          for doc in README.md 使用文档.md LICENSE; do
+            if [ -f "$doc" ]; then
+              cp "$doc" "$STAGE/"
+            fi
+          done
+          tar -C release-artifacts/portable -czf \
+            "release-artifacts/PerfAnalyzer_${VERSION}_x86_64-portable.tar.gz" \
+            "PerfAnalyzer-${VERSION}"
+          rm -rf release-artifacts/portable
+
+          (
+            cd release-artifacts
+            sha256sum ./*.deb ./*.AppImage ./*.tar.gz > SHA256SUMS.txt
+          )
+
+          echo "Built artifacts:"
+          ls -lh release-artifacts
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PerfAnalyzer-Linux-x64-${{ github.sha }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-artifacts/PerfAnalyzer_*_amd64.deb
+            release-artifacts/PerfAnalyzer_*_amd64.AppImage
+            release-artifacts/PerfAnalyzer_*_x86_64-portable.tar.gz
+            release-artifacts/SHA256SUMS.txt
+          generate_release_notes: true

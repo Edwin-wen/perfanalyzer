@@ -94,6 +94,15 @@ pub fn find_tracebox() -> Option<PathBuf> {
                         return Some(cand);
                     }
                 }
+                // Tauri deb / AppImage 资源目录：/usr/lib/<package_name>/binaries/tracebox
+                for pkg in ["perfanalyzer", "PerfAnalyzer"] {
+                    for rel in ["binaries/tracebox", "tracebox"] {
+                        let cand = parent.join("lib").join(pkg).join(rel);
+                        if cand.is_file() {
+                            return Some(cand);
+                        }
+                    }
+                }
             }
         }
     }

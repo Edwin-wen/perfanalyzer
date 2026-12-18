@@ -27,6 +27,12 @@ fn exe_dir_candidates(name: &str) -> Vec<PathBuf> {
             if let Some(parent) = dir.parent() {
                 out.push(parent.join(name));
                 out.push(parent.join("binaries").join(name));
+                // Linux 安装包（deb / AppImage）资源目录：/usr/lib/<package_name>/binaries/
+                // 或 $APPDIR/usr/lib/<package_name>/binaries/（Tauri resource_dir 布局）。
+                for pkg in ["perfanalyzer", "PerfAnalyzer"] {
+                    out.push(parent.join("lib").join(pkg).join("binaries").join(name));
+                    out.push(parent.join("lib").join(pkg).join(name));
+                }
                 if let Some(grand) = parent.parent() {
                     out.push(grand.join("binaries").join(name));
                 }
