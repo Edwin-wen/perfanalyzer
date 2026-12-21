@@ -69,6 +69,7 @@ examples/demo/pc/record_demo.sh /tmp/pc-demo.pftrace --import
   ```bash
   sudo examples/demo/pc/record_demo.sh /tmp/pc-demo-full.pftrace --import
   ```
+  sudo 下脚本会：以 root 运行 tracebox/Electron（SDK 需要写 tracefs），但把 `npm` / `cargo` 构建与导入测试切回原用户执行（避免 `cargo` 不在 root PATH、以及 target 目录出现 root 属主文件），并把生成的 `.pftrace` 设为可读（0644）。Electron 以 root 运行时可能打印 D-Bus / X11 授权 / GPU 进程告警，这些在本环境中非致命，demo 仍会完成 268 帧并按预期自动退出；脚本成功时默认不输出 Electron stderr，设 `PC_DEMO_VERBOSE=1` 可查看全部日志。录制器对 Electron 加了 `--no-sandbox --disable-gpu` 以降低 root 下的环境噪声。
 
 手动导入已有文件（或使用 PerfAnalyzer GUI 导入）：
 

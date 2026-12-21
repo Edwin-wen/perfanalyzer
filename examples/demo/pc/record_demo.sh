@@ -24,6 +24,48 @@ fi
 
 unset ELECTRON_RUN_AS_NODE || true
 
+# 在 sudo 下运行时：录制/Electron 需要 root 权限（trace_marker/tracefs），
+# 但 npm / cargo 等构建与导入步骤应以原用户身份执行，避免在仓库留下 root 属主文件。
+TARGET_USER="${SUDO_USER:-$(id -un)}"
+TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)"
+if [ -z "$TARGET_HOME" ]; then
+  if [ "$TARGET_USER" = "root" ] || [ -z "${SUDO_USER:-}" ]; then
+    TARGET_HOME="${HOME:-/root}"
+  else
+    TARGET_HOME="/home/$TARGET_USER"
+  fi
+fi
+RUN_AS_TARGET=0
+if [ "$(id -u)" -eq 0 ] && [ "$TARGET_USER" != "root" ]; then
+  RUN_AS_TARGET=1
+fi
+
+run_as_target() {
+  if [ "$RUN_AS_TARGET" -eq 1 ]; then
+    if command -v runuser >/dev/null 2>&1; then
+      runuser -u "$TARGET_USER" -- env HOME="$TARGET_HOME" "$@"
+    else
+      sudo -u "$TARGET_USER" env HOME="$TARGET_HOME" "$@"
+    fi
+  else
+    "$@"
+  fi
+}
+
+# 保留用户图形会话的 Xauthority（sudo 默认可能丢失），减少 X11 授权告警；
+# 若没有可用授权，下面的 xvfb 分支会兜底。
+if [ "$RUN_AS_TARGET" -eq 1 ] && [ -z "${XAUTHORITY:-}" ]; then
+  SUDO_UID_NUM="${SUDO_UID:-}"
+  if [ -n "$SUDO_UID_NUM" ] && [ -d "/run/user/$SUDO_UID_NUM" ]; then
+    for auth in /run/user/"$SUDO_UID_NUM"/.mutter-Xwaylandauth.*; do
+      if [ -r "$auth" ]; then
+        export XAUTHORITY="$auth"
+        break
+      fi
+    done
+  fi
+fi
+
 TRACEBOX="${PA_TRACEBOX:-$ROOT/src-tauri/binaries/tracebox}"
 if [ ! -x "$TRACEBOX" ]; then
   TRACEBOX="$(command -v tracebox || true)"
@@ -41,11 +83,11 @@ fi
 # 准备 Electron 依赖与原生模块（npm install 在存在 binding.gyp 时会自动执行 node-gyp rebuild）。
 if [ ! -x "$SCRIPT_DIR/node_modules/.bin/electron" ]; then
   echo "安装 Electron 依赖（npm install）..."
-  (cd "$SCRIPT_DIR" && npm install)
+  (cd "$SCRIPT_DIR" && run_as_target npm install)
 fi
 if [ ! -f "$SCRIPT_DIR/build/Release/profiler_node.node" ]; then
   echo "编译 profiler_sdk 原生模块（npm run build:native）..."
-  (cd "$SCRIPT_DIR" && npm run build:native)
+  (cd "$SCRIPT_DIR" && run_as_target npm run build:native)
 fi
 ELECTRON_BIN="$SCRIPT_DIR/node_modules/.bin/electron"
 
@@ -150,7 +192,7 @@ echo "开始录制（tracebox pid=$TRACEBOX_PID，ftrace=$FTRACE，perf=$PERF）
 sleep 0.3
 
 export PC_DEMO_DURATION_MS="${PC_DEMO_DURATION_MS:-5000}"
-ELECTRON_ARGS=(--no-sandbox "$SCRIPT_DIR")
+ELECTRON_ARGS=(--no-sandbox --disable-gpu "$SCRIPT_DIR")
 if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
   if command -v xvfb-run >/dev/null 2>&1; then
     echo "未检测到图形显示，使用 xvfb-run 运行 Electron..."
@@ -179,7 +221,9 @@ else
   fi
 fi
 cat "$WORK/electron.out"
-cat "$WORK/electron.err" >&2
+if [ "${PC_DEMO_VERBOSE:-0}" = "1" ]; then
+  cat "$WORK/electron.err" >&2
+fi
 
 # demo 会自动退出（5 秒负载后）；再停止 tracebox 并等待输出落盘
 sleep 0.3
@@ -208,6 +252,9 @@ if [ ! -s "$OUT" ]; then
   exit 1
 fi
 
+if [ "$RUN_AS_TARGET" -eq 1 ]; then
+  chmod 0644 "$OUT" 2>/dev/null || true
+fi
 echo "录制完成：$OUT（$(stat -c%s "$OUT") bytes）"
 if [ "$FTRACE" -eq 0 ]; then
   cat >&2 <<'MSG'
@@ -229,21 +276,50 @@ if [ "$DO_IMPORT" -eq 1 ]; then
     exit 1
   fi
   CARGO="$(command -v cargo || true)"
-  if [ -z "$CARGO" ] && [ -x "$HOME/.cargo/bin/cargo" ]; then
-    CARGO="$HOME/.cargo/bin/cargo"
+  if [ -z "$CARGO" ]; then
+    for cand in "$HOME/.cargo/bin/cargo" "$TARGET_HOME/.cargo/bin/cargo" "/root/.cargo/bin/cargo"; do
+      if [ -x "$cand" ]; then
+        CARGO="$cand"
+        break
+      fi
+    done
   fi
   if [ -z "$CARGO" ]; then
-    echo "未找到 cargo，无法执行导入测试。" >&2
+    echo "未找到 cargo（已检查 PATH、$HOME/.cargo/bin、$TARGET_HOME/.cargo/bin、/root/.cargo/bin），无法执行导入测试。" >&2
     exit 1
   fi
   if [ "$FTRACE" -eq 1 ]; then
-    export PA_TEST_EXPECT_PC_DEMO=1
+    EXPECT_PC_DEMO=1
   else
-    unset PA_TEST_EXPECT_PC_DEMO || true
+    EXPECT_PC_DEMO=0
   fi
-  PA_TRACE_PROCESSOR="$TP" PA_TEST_PFTFILE="$OUT" \
-    "$CARGO" test --manifest-path "$ROOT/src-tauri/Cargo.toml" --test e2e \
-    optional_real_pftrace_parse -- --nocapture
+  # 以原用户身份运行 cargo test，避免 sudo 下 PATH/HOME 变化及生成 root 属主的 target 产物。
+  if [ "$RUN_AS_TARGET" -eq 1 ]; then
+    chmod 0644 "$OUT" 2>/dev/null || true
+    TEST_PATH="$TARGET_HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+    CARGO_ENV=(HOME="$TARGET_HOME" PATH="$TEST_PATH")
+    if [ -d "$TARGET_HOME/.cargo" ]; then CARGO_ENV+=(CARGO_HOME="$TARGET_HOME/.cargo"); fi
+    if [ -d "$TARGET_HOME/.rustup" ]; then CARGO_ENV+=(RUSTUP_HOME="$TARGET_HOME/.rustup"); fi
+    CARGO_ENV+=(PA_TRACE_PROCESSOR="$TP" PA_TEST_PFTFILE="$OUT")
+    if [ "$EXPECT_PC_DEMO" = "1" ]; then
+      CARGO_ENV+=(PA_TEST_EXPECT_PC_DEMO=1)
+    else
+      CARGO_ENV+=(PA_TEST_EXPECT_PC_DEMO=0)
+    fi
+    run_as_target env "${CARGO_ENV[@]}" "$CARGO" test \
+      --manifest-path "$ROOT/src-tauri/Cargo.toml" --test e2e \
+      optional_real_pftrace_parse -- --nocapture
+  else
+    if [ "$EXPECT_PC_DEMO" = "1" ]; then
+      PA_TRACE_PROCESSOR="$TP" PA_TEST_PFTFILE="$OUT" PA_TEST_EXPECT_PC_DEMO=1 \
+        "$CARGO" test --manifest-path "$ROOT/src-tauri/Cargo.toml" --test e2e \
+        optional_real_pftrace_parse -- --nocapture
+    else
+      PA_TRACE_PROCESSOR="$TP" PA_TEST_PFTFILE="$OUT" PA_TEST_EXPECT_PC_DEMO=0 \
+        "$CARGO" test --manifest-path "$ROOT/src-tauri/Cargo.toml" --test e2e \
+        optional_real_pftrace_parse -- --nocapture
+    fi
+  fi
 else
   echo "导入方式（命令行流程测试）："
   echo "  PA_TRACE_PROCESSOR=\"$ROOT/src-tauri/binaries/trace_processor_shell\" PA_TEST_PFTFILE=\"$OUT\" \\"
