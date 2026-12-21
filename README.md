@@ -14,7 +14,7 @@
 | iOS 物理真机 | ⚠️ 已预留 `--device <UDID>` 代码路径 | ✅ 可导入 `.trace` | **未连接真机验证**；离线设备在目标下拉框中置灰 |
 | Android 设备（模拟器/真机） | ✅ `adb shell perfetto --background --txt`（atrace + sched + `linux.perf` 采样） | ✅ `.pftrace` / `.perfetto-trace`（Perfetto `trace_processor_shell` Sidecar + `llvm-symbolizer` 符号化） | 需 adb、设备上存在 `perfetto`（实测 Android 16 模拟器 `/system/bin/perfetto` v49）；写入 `/data/misc/perfetto-traces/` 后拉取 |
 | HarmonyOS 设备 | ✅ `hdc shell hitrace --trace_begin/--trace_finish`（sched/graphic/ohos/app/ace/binder） | ✅ `.ftrace` / `.htrace`（`trace_processor_shell` 解析 ftrace 文本 + 业务打点过滤） | 需 hdc、设备上存在 `hitrace`（实测 Mate 60 Pro / HarmonyOS 26，`/bin/hitrace`）；系统级录制，导入时按进程过滤 |
-| Linux 宿主 | ✅ Perfetto `tracebox`（ftrace `sched_switch`/`sched_waking`/`ftrace/print` + `process_stats` + `linux.perf`）；降级 `trace-cmd + perf`；仅有 perf 权限时 `perf` 纯采样 | ✅ `.pftrace` / ftrace 文本 `.txt`/`.trace` / trace-cmd `.trace.dat` / `perf.data`（v59+）/ Android `.pftrace`，Perfetto `trace_processor_shell` + `llvm-symbolizer`（Perfetto `LocalSymbolizer` 地址修正） | ftrace 录制需 root 或 tracefs 写权限；perf 采样需 root 或 `perf_event_paranoid <= 2`；`process_stats` 非 root 可录；解析不需要权限 |
+| Linux 宿主 | ✅ Perfetto `tracebox`（ftrace `sched_switch`/`sched_waking`/`ftrace/print` + `process_stats` + `linux.perf`）；降级 `trace-cmd + perf`；仅有 perf 权限时 `perf` 纯采样 | ✅ `.pftrace` / ftrace 文本 `.txt`/`.trace` / trace-cmd `.trace.dat` / `perf.data`（v59+）/ Android `.pftrace`，Perfetto `trace_processor_shell` + `llvm-symbolizer`（Perfetto `LocalSymbolizer` 地址修正） | ftrace 录制需当前用户具备 tracefs 写权限；perf 采样需当前用户 `perf_event_paranoid <= 2`；`process_stats` 普通用户可录；解析不需要权限；**不要用 `sudo` 启动 GUI**，权限配置见「Linux 录制权限配置」 |
 
 ## 功能一览
 
@@ -57,7 +57,7 @@ npm run tauri build      # 打包（macOS 平台配置：tauri.macos.conf.json�
 
 仅前端构建：`npm run build`；仅后端检查：`cd src-tauri && cargo check`。
 
-Linux 环境要求：Linux x64/arm64、Rust stable、Node.js 18+、Tauri 2 Linux 系统依赖（WebKitGTK 等）；录制需 root 或 tracefs 写权限（分析已有 Trace 不需要）。
+Linux 环境要求：Linux x64/arm64、Rust stable、Node.js 18+、Tauri 2 Linux 系统依赖（WebKitGTK 等）；录制需当前用户具备 tracefs/perf 权限（分析已有 Trace 不需要），**不要用 `sudo` 启动 GUI**，权限配置方法见下文「Linux 录制权限配置」。
 
 ```bash
 npm install
@@ -86,7 +86,7 @@ Android / HarmonyOS 录制需要宿主具备对应工具（可加入 PATH，或�
 
 ## Linux 宿主使用说明
 
-1. 以 root 运行 PerfAnalyzer（或为当前用户开放 `/sys/kernel/tracing` 读写权限；perf 采样还需 `perf_event_paranoid <= 2` 或 root）。
+1. **以当前桌面用户运行 PerfAnalyzer，不要用 `sudo` 启动 GUI**（root 运行会脱离 Wayland/X11、D-Bus、输入法等用户会话资源，界面点击与窗口拖动可能异常）；需要录制时按本节下方「Linux 录制权限配置」为当前用户开放 tracefs/perf 权限即可。
 2. 「设备环境」显示 tracebox / trace-cmd / perf / trace_processor / symbolizer / ftrace 可写状态；「录制引擎」可选 `自动`、`Perfetto tracebox`、`trace-cmd + perf`、`perf 采样`。
 3. 选择目标进程（可不指定做系统级录制），点击「开始录制」；启动命令经 `sh -c` 执行。待测程序用 `profiler_sdk` 写 `trace_marker` 打点（见 `examples/linux-demo/` 与 `examples/linux-sdk-client/`；`examples/linux-demo/run_demo.sh` 可一键构建、录制并导入测试）。
 4. 点击「停止录制」得到 `.pftrace`（tracebox）或 `.trace.dat` + `.perf.data`（trace-cmd），点击「导入此 Trace」。
@@ -94,7 +94,29 @@ Android / HarmonyOS 录制需要宿主具备对应工具（可加入 PATH，或�
 6. 支持导入 `.pftrace`、`.perfetto-trace`、ftrace 文本 `.txt`/`.trace`、trace-cmd `.dat`/`.trace.dat`、`perf.data`（Perfetto v59+）；同目录 `<stem>.perf.data` 自动合并。
 7. Linux 解析器会按 trace metadata 自动识别 Android 形态的 `.pftrace`（例如 Perfetto 官方 callstack_sampling 样例），并过滤非 `[Category]` 的 atrace 系统噪声。
 
-Linux 限制：ftrace 录制（sched/atrace）需要 root 或 tracefs 写权限；`perf_event_paranoid > 2` 时非 root 无法采样。Perfetto `process_stats` 仅将 `mem.rss`（字节）换算为 `Memory/RssMb` 入库，其他计数器暂不入库；atrace `C|pid|[Category] Name|value` 原样保留。完整 ftrace/perf 录制需在具备权限的环境验证（本机非 root 环境已验证 tracebox `process_stats` 录制启停、合成 ftrace 全链路解析、Perfetto 官方 `.pftrace`、AOSP `perf.data` 符号化）。
+### Linux 录制权限配置（不要用 `sudo` 启动 GUI）
+
+以当前桌面用户运行 PerfAnalyzer（`./PerfAnalyzer_*.AppImage` 或 `perfanalyzer`），只在需要录制时为当前用户开放 tracefs / perf 权限；分析已有 Trace 不需要任何权限。
+
+```bash
+# 1) perf 采样：允许非 root 用户采样（当前值可用 cat /proc/sys/kernel/perf_event_paranoid 查看；建议 1）
+sudo sysctl kernel.perf_event_paranoid=1
+# 如需重启后保持
+echo 'kernel.perf_event_paranoid = 1' | sudo tee /etc/sysctl.d/99-perfanalyzer.conf
+
+# 2) ftrace：给当前用户开放 tracefs 读写（a+rwX 中的 X 只给目录/可执行文件加执行位）
+sudo chmod -R a+rwX /sys/kernel/tracing
+
+# 验证
+cat /proc/sys/kernel/perf_event_paranoid    # 应为 1（或 <= 2）
+test -w /sys/kernel/tracing/trace_marker && echo "tracefs writable"
+```
+
+- tracefs 是内存文件系统，`chmod` 在重启或重新挂载后会失效，需要重新执行；如需持久化，可在 systemd 的 `sys-kernel-tracing.mount` 之后执行同样的 chmod/chown（或配置开机脚本）。
+- 只做 perf 采样时可跳过第 2 步；只做 `process_stats` 录制时这两步都不需要。
+- **不要用 `sudo ./PerfAnalyzer_*.AppImage` 或 `sudo perfanalyzer` 启动 GUI**：root 身份会丢失当前用户的桌面会话环境（`WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` 等），并产生 root 属主的数据/配置文件，容易导致界面无法点击、窗口拖动异常等交互问题。
+
+Linux 限制：ftrace 录制（sched/atrace）需要当前用户可写 tracefs；`perf_event_paranoid > 2` 时非 root 无法采样（配置方法见「Linux 录制权限配置」，不要用 sudo 启动 GUI）。Perfetto `process_stats` 仅将 `mem.rss`（字节）换算为 `Memory/RssMb` 入库，其他计数器暂不入库；atrace `C|pid|[Category] Name|value` 原样保留。完整 ftrace/perf 录制需在具备权限的环境验证（本机非 root 环境已验证 tracebox `process_stats` 录制启停、合成 ftrace 全链路解析、Perfetto 官方 `.pftrace`、AOSP `perf.data` 符号化）。
 
 ## macOS / Apple 使用说明
 
