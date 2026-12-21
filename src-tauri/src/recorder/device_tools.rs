@@ -130,13 +130,20 @@ pub fn find_tool(name: &str) -> Option<PathBuf> {
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_default();
     let mut candidates: Vec<PathBuf> = Vec::new();
-    let envs = [
-        ("ANDROID_HOME", vec!["platform-tools"]),
-        ("ANDROID_SDK_ROOT", vec!["platform-tools"]),
-        ("OHOS_SDK_HOME", vec![]),
-        ("HOS_SDK_HOME", vec![]),
-        ("DEVECO_SDK_HOME", vec![]),
-    ];
+    // 只搜索与目标工具对应的 SDK 目录：否则 find_tool("hdc") 会按目录顺序先命中
+    // ~/ENV/AndroidSdk/platform-tools/adb 并把它当成 hdc 返回，导致 HarmonyOS 设备扫描失败。
+    let envs: Vec<(&str, Vec<&str>)> = match name {
+        "adb" => vec![
+            ("ANDROID_HOME", vec!["platform-tools"]),
+            ("ANDROID_SDK_ROOT", vec!["platform-tools"]),
+        ],
+        "hdc" => vec![
+            ("OHOS_SDK_HOME", vec![]),
+            ("HOS_SDK_HOME", vec![]),
+            ("DEVECO_SDK_HOME", vec![]),
+        ],
+        _ => Vec::new(),
+    };
     for (var, subdirs) in envs {
         if let Ok(root) = std::env::var(var) {
             let root = PathBuf::from(root);
@@ -156,26 +163,34 @@ pub fn find_tool(name: &str) -> Option<PathBuf> {
     }
     if !home.is_empty() {
         let h = PathBuf::from(&home);
-        for rel in [
-            "ENV/AndroidSdk/platform-tools/adb",
-            "Library/Android/sdk/platform-tools/adb",
-            "Android/Sdk/platform-tools/adb",
-            "AppData/Local/Android/Sdk/platform-tools/adb.exe",
-            "ENV/OpenHarmonySdk/26.0.0/toolchains/hdc",
-            "OpenHarmonySdk/26.0.0/toolchains/hdc",
-            "Library/OpenHarmony/sdk/toolchains/hdc",
-        ] {
+        let rels: Vec<&str> = match name {
+            "adb" => vec![
+                "ENV/AndroidSdk/platform-tools/adb",
+                "Library/Android/sdk/platform-tools/adb",
+                "Android/Sdk/platform-tools/adb",
+                "AppData/Local/Android/Sdk/platform-tools/adb.exe",
+            ],
+            "hdc" => vec![
+                "ENV/OpenHarmonySdk/26.0.0/toolchains/hdc",
+                "OpenHarmonySdk/26.0.0/toolchains/hdc",
+                "Library/OpenHarmony/sdk/toolchains/hdc",
+            ],
+            _ => Vec::new(),
+        };
+        for rel in rels {
             candidates.push(h.join(rel));
         }
         // 附加：搜索 ~/ENV/OpenHarmonySdk/*/toolchains/hdc 与 ~/ENV/AndroidSdk/platform-tools/adb。
-        if let Ok(rd) = std::fs::read_dir(h.join("ENV/OpenHarmonySdk")) {
-            for e in rd.flatten() {
-                candidates.push(e.path().join("toolchains").join(&exe));
+        if name == "hdc" {
+            if let Ok(rd) = std::fs::read_dir(h.join("ENV/OpenHarmonySdk")) {
+                for e in rd.flatten() {
+                    candidates.push(e.path().join("toolchains").join(&exe));
+                }
             }
-        }
-        if let Ok(rd) = std::fs::read_dir(h.join("Library/OpenHarmony/sdk")) {
-            for e in rd.flatten() {
-                candidates.push(e.path().join("toolchains").join(&exe));
+            if let Ok(rd) = std::fs::read_dir(h.join("Library/OpenHarmony/sdk")) {
+                for e in rd.flatten() {
+                    candidates.push(e.path().join("toolchains").join(&exe));
+                }
             }
         }
     }
@@ -575,5 +590,17 @@ mod tests {
         assert_eq!(platform_of_str("macos"), None);
         assert_eq!(DevicePlatform::Android.extension(), "pftrace");
         assert_eq!(DevicePlatform::Harmony.extension(), "htrace");
+    }
+
+    #[test]
+    fn find_tool_returns_matching_binary() {
+        // 回归：find_tool("hdc") 曾把 ~/ENV/AndroidSdk/platform-tools/adb 当成 hdc 返回。
+        for name in ["adb", "hdc"] {
+            if let Some(p) = find_tool(name) {
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let stem = fname.strip_suffix(".exe").unwrap_or(fname);
+                assert_eq!(stem, name, "find_tool({name}) 返回了其他工具: {}", p.display());
+            }
+        }
     }
 }

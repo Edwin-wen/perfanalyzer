@@ -708,11 +708,16 @@ fn parse_category_name(raw: &str) -> (String, String) {
     }
 }
 
-/// 去掉 HiTrace 的 `|I<level>` 后缀（如 `H:[Render] PresentFrame|I30` -> `H:[Render] PresentFrame`）。
+/// 去掉 HiTrace 的 `|<level><digits>` 后缀（如 `H:[Render] PresentFrame|I30`、
+/// `H:[Canvas] FirstFrame|M62` -> 去掉后缀）。不同输出等级会编码为 I/M/D 等字母。
 fn strip_hitrace_level(s: &str) -> &str {
-    if let Some(idx) = s.rfind("|I") {
-        let rest = &s[idx + 2..];
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+    if let Some(idx) = s.rfind('|') {
+        let rest = &s[idx + 1..];
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1..].iter().all(|b| b.is_ascii_digit())
+        {
             return s[..idx].trim_end();
         }
     }
@@ -1699,6 +1704,7 @@ mod tests {
         assert_eq!(parse_category_name("[Render] PresentFrame"), ("Render".into(), "PresentFrame".into()));
         assert_eq!(parse_category_name("[Async] DecodeImage"), ("Async".into(), "DecodeImage".into()));
         assert_eq!(parse_category_name("H:[Render] PresentFrame|I30"), ("Render".into(), "PresentFrame".into()));
+        assert_eq!(parse_category_name("H:[Canvas] FirstFrame|M62"), ("Canvas".into(), "FirstFrame".into()));
         assert_eq!(parse_category_name("H:UV_TRACE|I30"), ("Hitrace".into(), "UV_TRACE".into()));
         assert_eq!(parse_category_name("plain"), ("Hitrace".into(), "plain".into()));
     }

@@ -143,7 +143,9 @@ fn build_perfetto_config(atrace_app: &str, perf_target_cmdline: Option<&str>) ->
     for ev in ["sched/sched_switch", "sched/sched_waking", "ftrace/print"] {
         cfg.push_str(&format!("      ftrace_events: \"{ev}\"\n"));
     }
-    for cat in ["gfx", "view", "sched", "dalvik", "binder_driver"] {
+    // "app" 对应 android.os.Trace.beginSection/beginAsyncSection 的 ATRACE_TAG_APP，
+    // 业务埋点（[Category] Name）依赖该分类才能进入 trace_marker。
+    for cat in ["app", "gfx", "view", "sched", "dalvik", "binder_driver"] {
         cfg.push_str(&format!("      atrace_categories: \"{cat}\"\n"));
     }
     let app_escaped = atrace_app.replace('\\', "\\\\").replace('"', "\\\"");

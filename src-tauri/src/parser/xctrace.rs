@@ -1183,10 +1183,63 @@ pub fn parse_signposts_ndjson(
     (data, warnings)
 }
 
+/// 单元格文本并按 XML id/ref 缓存：os-signpost 表会大量复用前一行定义的值（ref="N"），
+/// 只读当前节点的文本会拿到空串，导致事件被丢弃。
+fn resolve_cached_text(node: &Node, cache: &mut HashMap<u64, String>) -> String {
+    if let Some(id) = node.ref_id() {
+        if let Some(v) = cache.get(&id) {
+            return v.clone();
+        }
+    }
+    let v = value_text(node);
+    if let Some(id) = node.id() {
+        cache.insert(id, v.clone());
+    }
+    v
+}
+
+fn collect_all_text(node: &Node, out: &mut String) {
+    let t = node.text.trim();
+    if !t.is_empty() {
+        out.push_str(t);
+    }
+    for ch in &node.children {
+        collect_all_text(ch, out);
+    }
+}
+
+/// os-log-metadata 是渲染后的消息（可能由多个 `<string>` / `<narrative-text>` 子节点拼接而成）。
+fn resolve_cached_metadata(node: &Node, cache: &mut HashMap<u64, String>) -> String {
+    if let Some(id) = node.ref_id() {
+        if let Some(v) = cache.get(&id) {
+            return v.clone();
+        }
+    }
+    let mut joined = String::new();
+    collect_all_text(node, &mut joined);
+    let mut v = joined.trim().to_string();
+    if v.is_empty() {
+        v = node.attr("fmt").map(|s| s.trim().to_string()).unwrap_or_default();
+    }
+    if let Some(id) = node.id() {
+        cache.insert(id, v.clone());
+    }
+    v
+}
+
 /// 尝试解析 trace 内 os-signpost 表（健康的统一日志系统上可能存在数据；本机统一日志损坏时为空）。
 fn parse_os_signpost_reader<R: BufRead>(reader: R, duration_ms: f64) -> Result<SignpostData> {
     let mut c = Caches::default();
     let mut events = Vec::new();
+    // 实测 xctrace 导出的 os-signpost 列名为 event-type / signpost-name /
+    // os-signpost-identifier / os-log-metadata，且大量列用 ref="N" 复用首行的值。
+    let mut event_type_cache: HashMap<u64, String> = HashMap::new();
+    let mut identifier_cache: HashMap<u64, String> = HashMap::new();
+    let mut name_cache: HashMap<u64, String> = HashMap::new();
+    let mut format_cache: HashMap<u64, String> = HashMap::new();
+    let mut message_cache: HashMap<u64, String> = HashMap::new();
+    let mut metadata_cache: HashMap<u64, String> = HashMap::new();
+    let mut category_cache: HashMap<u64, String> = HashMap::new();
     stream_xml(reader, |row| {
         let mut time_ns: Option<f64> = None;
         let mut thread: Option<(u32, u32)> = None;
@@ -1203,12 +1256,16 @@ fn parse_os_signpost_reader<R: BufRead>(reader: R, duration_ms: f64) -> Result<S
                 "process" => {
                     let _ = resolve_process(ch, &mut c);
                 }
-                "event-type" => event_type = value_text(ch),
-                "identifier" => identifier = parse_hex_or_dec(&value_text(ch)).unwrap_or(0),
-                "name" => name = value_text(ch),
-                "format-string" => format_string = value_text(ch),
-                "message" => message = value_text(ch),
-                "category" => category = value_text(ch),
+                "event-type" => event_type = resolve_cached_text(ch, &mut event_type_cache),
+                "identifier" | "os-signpost-identifier" => {
+                    let text = resolve_cached_text(ch, &mut identifier_cache);
+                    identifier = parse_hex_or_dec(&text).unwrap_or(0);
+                }
+                "name" | "signpost-name" => name = resolve_cached_text(ch, &mut name_cache),
+                "format-string" => format_string = resolve_cached_text(ch, &mut format_cache),
+                "message" => message = resolve_cached_text(ch, &mut message_cache),
+                "os-log-metadata" => message = resolve_cached_metadata(ch, &mut metadata_cache),
+                "category" => category = resolve_cached_text(ch, &mut category_cache),
                 _ => {}
             }
         }
@@ -1232,7 +1289,7 @@ fn parse_os_signpost_reader<R: BufRead>(reader: R, duration_ms: f64) -> Result<S
         if name.is_empty() {
             name = format_string.clone();
         }
-        let msg = if !message.is_empty() {
+        let msg = if !message.trim().is_empty() {
             message
         } else if !format_string.is_empty() && !format_string.contains("%{") {
             format_string
@@ -2608,6 +2665,60 @@ Filtering the log data using "category == "PointsOfInterest""
         assert_eq!(toc.signpost_category.as_deref(), Some("PointsOfInterest"));
         assert_eq!(normalize_platform("macOS"), "macos");
         assert_eq!(normalize_platform("iOS"), "ios");
+    }
+
+    #[test]
+    fn os_signpost_table_supports_ref_and_rendered_metadata() {
+        // 取自真机 xctrace 导出：列名是 signpost-name / os-signpost-identifier /
+        // os-log-metadata，且后续行用 ref="N" 复用首行的值。
+        let xml = r#"<?xml version="1.0"?>
+<trace-query-result><node>
+<row>
+  <event-time id="1">1000000000</event-time>
+  <thread id="2" fmt="Main Thread (0x109e22) (iosApp, pid: 1962)"><tid id="3">1089058</tid><process id="4" fmt="iosApp (1962)"><pid id="5">1962</pid></process></thread>
+  <process ref="4"/>
+  <event-type id="7" fmt="Begin">Begin</event-type>
+  <os-signpost-identifier id="9" fmt="0x3e9">1001</os-signpost-identifier>
+  <signpost-name id="10" fmt="AsyncSpan">AsyncSpan</signpost-name>
+  <format-string id="11" fmt="Launch:AppLaunch">Launch:AppLaunch</format-string>
+  <category id="13" fmt="PointsOfInterest">PointsOfInterest</category>
+  <os-log-metadata id="14" fmt="Launch:AppLaunch"><narrative-text id="15" fmt="Launch:AppLaunch">Launch:AppLaunch</narrative-text></os-log-metadata>
+</row>
+<row>
+  <event-time id="17">1182571125</event-time>
+  <thread ref="2"/><process ref="4"/>
+  <event-type id="18" fmt="End">End</event-type>
+  <os-signpost-identifier ref="9"/><signpost-name ref="10"/><format-string ref="11"/>
+  <category ref="13"/><os-log-metadata ref="14"/>
+</row>
+<row>
+  <event-time id="19">2749008958</event-time>
+  <thread ref="2"/><process ref="4"/>
+  <event-type ref="7"/>
+  <os-signpost-identifier id="25" fmt="OS_SIGNPOST_ID_EXCLUSIVE">17216892719917625070</os-signpost-identifier>
+  <signpost-name id="26" fmt="Span">Span</signpost-name>
+  <format-string id="27" fmt="%{public}s:%{public}s">%{public}s:%{public}s</format-string>
+  <category ref="13"/>
+  <os-log-metadata id="28" fmt="Canvas : FirstFrame"><string id="29" fmt="Canvas">Canvas</string><narrative-text id="30" fmt=":">:</narrative-text><string id="31" fmt="FirstFrame">FirstFrame</string></os-log-metadata>
+</row>
+<row>
+  <event-time id="32">2816583541</event-time>
+  <thread ref="2"/><process ref="4"/>
+  <event-type ref="18"/>
+  <os-signpost-identifier ref="25"/><signpost-name ref="26"/><format-string ref="27"/>
+  <category ref="13"/><os-log-metadata ref="28"/>
+</row>
+</node></trace-query-result>"#;
+        let data = parse_os_signpost_reader(BufReader::new(xml.as_bytes()), 3000.0).unwrap();
+        assert_eq!(data.spans.len(), 2, "events={} spans={:?}", data.event_count, data.spans);
+        let launch = data.spans.iter().find(|s| s.name == "AppLaunch").expect("launch span");
+        assert_eq!(launch.category, "Launch");
+        assert_eq!(launch.span_type, "async");
+        assert!((launch.duration_ms - 182.571125).abs() < 1e-3);
+        let frame = data.spans.iter().find(|s| s.name == "FirstFrame").expect("frame span");
+        assert_eq!(frame.category, "Canvas");
+        assert_eq!(frame.span_type, "sync");
+        assert!((frame.duration_ms - 67.574583).abs() < 1e-3);
     }
 
     #[test]
