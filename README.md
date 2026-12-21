@@ -66,7 +66,7 @@ npm run tauri dev        # 开发运行
 npm run tauri build      # 打包（Linux 平台配置：tauri.linux.conf.json，输出 deb / appimage，并随包携带 Perfetto 工具）
 ```
 
-GitHub Actions 自动打包：`.github/workflows/build-linux.yml` 在 push 到 master 或推送 `v*` tag 时构建 `PerfAnalyzer_<version>_amd64.deb`、`PerfAnalyzer_<version>_amd64.AppImage` 与 `PerfAnalyzer_<version>_x86_64-portable.tar.gz`（便携包内含 `perfanalyzer` 与 `binaries/trace_processor_shell`、`binaries/tracebox`）；`tauri build` 前会执行 `scripts/fetch-perfetto.sh` 校验并准备 Perfetto 工具，因此本地打包 Linux 版本前也需要先运行该脚本。`llvm-symbolizer` 不随包分发，用于符号还原时由系统安装（`llvm` / Android NDK）或通过 `PA_LLVM_SYMBOLIZER` 指定。
+GitHub Actions 自动打包：`.github/workflows/build-release.yml` 在 push 到 master、手动触发或推送 `v*` tag 时并行构建三平台产物——Windows（`x64-setup.exe` / `x64-portable.exe` / `x64-portable.zip`）、macOS arm64（`aarch64.dmg` / `aarch64.app.zip`）与 Linux（`amd64.deb` / `amd64.AppImage` / `x86_64-portable.tar.gz`，便携包内含 `perfanalyzer` 与 `binaries/trace_processor_shell`、`binaries/tracebox`）。普通构建只上传 Actions workflow artifact；推送 `v*` tag 时，等三平台全部构建完成后由 `publish-release` job 汇总所有产物与合并的 `SHA256SUMS.txt` 发布到 GitHub Release 页面。`tauri build` 前会执行 `scripts/fetch-perfetto.sh` 校验并准备 Perfetto 工具，因此本地打包 Linux 版本前也需要先运行该脚本。`llvm-symbolizer` 不随包分发，用于符号还原时由系统安装（`llvm` / Android NDK）或通过 `PA_LLVM_SYMBOLIZER` 指定。
 
 Linux 外部工具查找顺序（环境变量优先）：
 

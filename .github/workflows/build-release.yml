@@ -1,0 +1,355 @@
+name: Build Release (Windows / macOS / Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (nsis + portable)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri app (release + NSIS installer)
+        run: npx tauri build
+
+      - name: Collect release artifacts
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $version = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+          $installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $portableExe = 'src-tauri/target/release/perfanalyzer.exe'
+
+          if (-not $installer) { throw 'NSIS installer (*-setup.exe) not found' }
+          if (-not (Test-Path $portableExe)) { throw "Portable executable not found: $portableExe" }
+
+          New-Item -ItemType Directory -Force -Path 'release-artifacts' | Out-Null
+
+          $installerPath = "release-artifacts/PerfAnalyzer_${version}_x64-setup.exe"
+          $portablePath = "release-artifacts/PerfAnalyzer_${version}_x64-portable.exe"
+          Copy-Item $installer.FullName $installerPath -Force
+          Copy-Item $portableExe $portablePath -Force
+
+          # 免安装 zip：PerfAnalyzer.exe + 使用文档/README/LICENSE
+          $stage = Join-Path $PWD 'release-artifacts/portable'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $portableExe (Join-Path $stage 'PerfAnalyzer.exe') -Force
+          foreach ($doc in @('README.md', '使用文档.md', 'LICENSE')) {
+            if (Test-Path $doc) { Copy-Item $doc $stage -Force }
+          }
+          $zipPath = "release-artifacts/PerfAnalyzer_${version}_x64-portable.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force
+          Remove-Item $stage -Recurse -Force
+
+          $checksums = Get-ChildItem 'release-artifacts' -File |
+            Where-Object { $_.Extension -in '.exe', '.zip' } |
+            Sort-Object Name |
+            ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+              "$hash  $($_.Name)"
+            }
+          $checksums | Set-Content 'release-artifacts/SHA256SUMS-windows.txt' -Encoding utf8
+
+          Write-Host "Built artifacts:"
+          Get-ChildItem 'release-artifacts' -File | Select-Object Name, Length
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PerfAnalyzer-Windows-x64-${{ github.sha }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS arm64 (app + dmg)
+    # 显式指定 aarch64 target，避免依赖 runner 自身架构（x64/arm64 均可交叉构建）
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      TARGET: aarch64-apple-darwin
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Verify bundled sidecar
+        run: |
+          set -euo pipefail
+          SIDECAR="src-tauri/binaries/trace_processor_shell-aarch64-apple-darwin"
+          test -x "$SIDECAR" || { echo "Sidecar missing or not executable: $SIDECAR" >&2; exit 1; }
+          file "$SIDECAR"
+          file "$SIDECAR" | grep -q 'arm64' || { echo "Sidecar is not an arm64 binary: $SIDECAR" >&2; exit 1; }
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri app (macOS release + app bundle)
+        env:
+          # 未配置开发者证书时使用 ad-hoc 签名，保证产物可启动
+          APPLE_SIGNING_IDENTITY: "-"
+        # 只让 Tauri 产出 .app；DMG 由后续步骤用 hdiutil 生成，
+        # 避免 bundle_dmg.sh 依赖 Finder AppleScript（CI/无界面环境易超时）
+        run: npx tauri build --target "$TARGET" --bundles app
+
+      - name: Collect release artifacts
+        run: |
+          set -euo pipefail
+
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          BUNDLE_DIR="src-tauri/target/${TARGET}/release/bundle"
+          APP="${BUNDLE_DIR}/macos/PerfAnalyzer.app"
+
+          if [ ! -d "$APP" ]; then
+            echo "Application bundle not found: $APP" >&2
+            exit 1
+          fi
+
+          mkdir -p release-artifacts
+
+          DMG_OUT="release-artifacts/PerfAnalyzer_${VERSION}_aarch64.dmg"
+          ZIP_OUT="release-artifacts/PerfAnalyzer_${VERSION}_aarch64.app.zip"
+          STAGE=$(mktemp -d)
+          ditto "$APP" "$STAGE/PerfAnalyzer.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "PerfAnalyzer" -srcfolder "$STAGE" -ov -format UDZO "$DMG_OUT"
+          rm -rf "$STAGE"
+          # ditto 保留 .app 内的符号链接、扩展属性与签名
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP_OUT"
+
+          (
+            cd release-artifacts
+            shasum -a 256 ./*.dmg ./*.zip > SHA256SUMS-macos.txt
+          )
+
+          echo "Built artifacts:"
+          ls -lh release-artifacts
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PerfAnalyzer-macOS-arm64-${{ github.sha }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux x64 (deb + AppImage + portable)
+    # 使用 Ubuntu 22.04 构建，产物对较新的 glibc 发行版保持兼容
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Tauri Linux dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libfuse2
+
+      - name: Fetch Perfetto tools
+        run: |
+          set -euo pipefail
+          bash scripts/fetch-perfetto.sh v59.1 linux-amd64
+          file src-tauri/binaries/trace_processor_shell
+          file src-tauri/binaries/tracebox
+          test -x src-tauri/binaries/trace_processor_shell
+          test -x src-tauri/binaries/tracebox
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri app (Linux release + deb/AppImage bundles)
+        run: npx tauri build --target "$TARGET" --bundles deb,appimage
+
+      - name: Collect release artifacts
+        run: |
+          set -euo pipefail
+
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          BUNDLE_DIR="src-tauri/target/${TARGET}/release/bundle"
+          BIN="src-tauri/target/${TARGET}/release/perfanalyzer"
+
+          DEB=$(find "${BUNDLE_DIR}/deb" -maxdepth 1 -name '*.deb' -print | head -n 1)
+          APPIMAGE=$(find "${BUNDLE_DIR}/appimage" -maxdepth 1 -name '*.AppImage' -print | head -n 1)
+
+          if [ -z "$DEB" ] || [ ! -f "$DEB" ]; then
+            echo "deb package not found in ${BUNDLE_DIR}/deb" >&2
+            exit 1
+          fi
+          if [ -z "$APPIMAGE" ] || [ ! -f "$APPIMAGE" ]; then
+            echo "AppImage not found in ${BUNDLE_DIR}/appimage" >&2
+            exit 1
+          fi
+          if [ ! -x "$BIN" ]; then
+            echo "Linux executable not found: $BIN" >&2
+            exit 1
+          fi
+
+          mkdir -p release-artifacts
+
+          cp "$DEB" "release-artifacts/PerfAnalyzer_${VERSION}_amd64.deb"
+          cp "$APPIMAGE" "release-artifacts/PerfAnalyzer_${VERSION}_amd64.AppImage"
+
+          # 便携包：主程序 + Perfetto 工具（binaries/ 子目录，应用启动时自动查找）+ 文档
+          STAGE="release-artifacts/portable/PerfAnalyzer-${VERSION}"
+          mkdir -p "$STAGE/binaries"
+          cp "$BIN" "$STAGE/perfanalyzer"
+          cp src-tauri/binaries/trace_processor_shell "$STAGE/binaries/trace_processor_shell"
+          cp src-tauri/binaries/tracebox "$STAGE/binaries/tracebox"
+          chmod +x "$STAGE/perfanalyzer" "$STAGE/binaries/trace_processor_shell" "$STAGE/binaries/tracebox"
+          for doc in README.md 使用文档.md LICENSE; do
+            if [ -f "$doc" ]; then
+              cp "$doc" "$STAGE/"
+            fi
+          done
+          tar -C release-artifacts/portable -czf \
+            "release-artifacts/PerfAnalyzer_${VERSION}_x86_64-portable.tar.gz" \
+            "PerfAnalyzer-${VERSION}"
+          rm -rf release-artifacts/portable
+
+          (
+            cd release-artifacts
+            sha256sum ./*.deb ./*.AppImage ./*.tar.gz > SHA256SUMS-linux.txt
+          )
+
+          echo "Built artifacts:"
+          ls -lh release-artifacts
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PerfAnalyzer-Linux-x64-${{ github.sha }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - build-windows
+      - build-macos
+      - build-linux
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          pattern: PerfAnalyzer-*
+          merge-multiple: true
+
+      - name: Generate combined checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-files
+          shopt -s nullglob
+          files=()
+          for f in *; do
+            case "$f" in
+              SHA256SUMS*) ;;
+              *) [ -f "$f" ] && files+=("$f") ;;
+            esac
+          done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No release artifacts found" >&2
+            exit 1
+          fi
+          sha256sum "${files[@]}" | sort -k2 > SHA256SUMS.txt
+          echo "Release artifacts:"
+          ls -lh
+          echo "Checksums:"
+          cat SHA256SUMS.txt
+
+      - name: Upload artifacts to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-files/PerfAnalyzer_*
+            release-files/SHA256SUMS.txt
+          generate_release_notes: true
