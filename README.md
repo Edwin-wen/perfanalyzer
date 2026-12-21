@@ -88,7 +88,7 @@ Android / HarmonyOS 录制需要宿主具备对应工具（可加入 PATH，或�
 
 1. 以 root 运行 PerfAnalyzer（或为当前用户开放 `/sys/kernel/tracing` 读写权限；perf 采样还需 `perf_event_paranoid <= 2` 或 root）。
 2. 「设备环境」显示 tracebox / trace-cmd / perf / trace_processor / symbolizer / ftrace 可写状态；「录制引擎」可选 `自动`、`Perfetto tracebox`、`trace-cmd + perf`、`perf 采样`。
-3. 选择目标进程（可不指定做系统级录制），点击「开始录制」；启动命令经 `sh -c` 执行。待测程序用 `profiler_sdk` 写 `trace_marker` 打点（见 `examples/linux-sdk-client/`）。
+3. 选择目标进程（可不指定做系统级录制），点击「开始录制」；启动命令经 `sh -c` 执行。待测程序用 `profiler_sdk` 写 `trace_marker` 打点（见 `examples/linux-demo/` 与 `examples/linux-sdk-client/`；`examples/linux-demo/run_demo.sh` 可一键构建、录制并导入测试）。
 4. 点击「停止录制」得到 `.pftrace`（tracebox）或 `.trace.dat` + `.perf.data`（trace-cmd），点击「导入此 Trace」。
 5. 导入时可在符号目录填写未 strip 二进制所在目录（多个用 `;` 分隔），`llvm-symbolizer` 按映射路径 / basename / build-id 查找并还原符号。
 6. 支持导入 `.pftrace`、`.perfetto-trace`、ftrace 文本 `.txt`/`.trace`、trace-cmd `.dat`/`.trace.dat`、`perf.data`（Perfetto v59+）；同目录 `<stem>.perf.data` 自动合并。
@@ -263,6 +263,7 @@ profiler_sdk/               六端打点 SDK（已有）
 examples/windows-sdk-client/ Windows 测试客户端源码
 examples/apple-sdk-client/  Apple（macOS/iOS 模拟器）测试客户端源码
 examples/linux-sdk-client/ Linux 测试客户端源码
+examples/linux-demo/     Linux 性能打点示例（含一键录制/导入脚本）
 scripts/fetch-perfetto.sh    下载 Perfetto v59.1 tracebox / trace_processor_shell 到 src-tauri/binaries/
 src/                        React 前端（三栏工作台、AI 流式诊断、报告）
 src-tauri/                  Tauri Rust 后端

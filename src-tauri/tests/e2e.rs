@@ -367,8 +367,12 @@ mod linux_e2e {
             trace.platform
         );
         assert!(trace.duration_ms > 0.0);
+        // process_stats-only 录制（非 root / 无 tracefs 权限）只含计数器；也视为有效 Trace。
         assert!(
-            !trace.spans.is_empty() || !trace.thread_states.is_empty() || !trace.samples.is_empty(),
+            !trace.spans.is_empty()
+                || !trace.thread_states.is_empty()
+                || !trace.samples.is_empty()
+                || !trace.counters.is_empty(),
             "pftrace 中未解析到任何事件"
         );
         let db_path = temp_db("real_pftrace");
@@ -378,15 +382,19 @@ mod linux_e2e {
         let summary = queries::compute_and_cache_summary(&conn, &path).unwrap();
         assert_eq!(summary.platform, trace.platform);
         eprintln!(
-            "pftrace 摘要: platform={} app={} duration={:.1}ms spans={} states={} samples={} janks={}",
+            "pftrace 摘要: platform={} app={} duration={:.1}ms spans={} states={} samples={} counters={} janks={} peak_mem_mb={:?}",
             summary.platform,
             summary.app_name,
             summary.duration_ms,
             trace.spans.len(),
             trace.thread_states.len(),
             trace.samples.len(),
-            trace.frame_janks.len()
+            trace.counters.len(),
+            trace.frame_janks.len(),
+            summary.global_metrics.peak_memory_rss_mb
         );
+        eprintln!("pftrace notes: {:?}", trace.notes);
+        eprintln!("summary data_notes: {:?}", summary.data_notes);
         assert!(summary.cpu_cores > 0);
         assert!(summary.source_file == path);
     }
