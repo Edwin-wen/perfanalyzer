@@ -286,6 +286,7 @@ examples/windows-sdk-client/ Windows 测试客户端源码
 examples/apple-sdk-client/  Apple（macOS/iOS 模拟器）测试客户端源码
 examples/linux-sdk-client/ Linux 测试客户端源码
 examples/linux-demo/     Linux 性能打点示例（含一键录制/导入脚本）
+examples/demo/mobile/   Flutter 移动三端（Android/iOS/HarmonyOS）示例，复用 profiler_sdk 打点
 scripts/fetch-perfetto.sh    下载 Perfetto v59.1 tracebox / trace_processor_shell 到 src-tauri/binaries/
 src/                        React 前端（三栏工作台、AI 流式诊断、报告）
 src-tauri/                  Tauri Rust 后端

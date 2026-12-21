@@ -1,0 +1,22 @@
+PODS:
+  - Flutter (1.0.0)
+  - perfmark_sdk (1.0.0):
+    - Flutter
+
+DEPENDENCIES:
+  - Flutter (from `Flutter`)
+  - perfmark_sdk (from `.symlinks/plugins/perfmark_sdk/ios`)
+
+EXTERNAL SOURCES:
+  Flutter:
+    :path: Flutter
+  perfmark_sdk:
+    :path: ".symlinks/plugins/perfmark_sdk/ios"
+
+SPEC CHECKSUMS:
+  Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
+  perfmark_sdk: afd5da387480c33f943c39fe6f84e0452dcdfd10
+
+PODFILE CHECKSUM: 3c63482e143d1b91d2d2560aee9fb04ecc74ac7e
+
+COCOAPODS: 1.16.2

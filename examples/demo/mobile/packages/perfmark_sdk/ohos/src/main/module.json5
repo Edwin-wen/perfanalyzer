@@ -1,0 +1,10 @@
+{
+  "module": {
+    "name": "perfmark_sdk",
+    "type": "har",
+    "deviceTypes": [
+      "default",
+      "tablet",
+    ]
+  }
+}

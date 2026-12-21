@@ -1,0 +1,229 @@
+{
+  "platform": "android",
+  "appName": "com.example.perfmark_mobile",
+  "cpuCores": 4,
+  "durationMs": 5146.514,
+  "targetFps": 60.0,
+  "hasSchedData": true,
+  "hasCpuSamples": true,
+  "sourceFile": "/Users/edwin/github/Edwin/perfanalyzer/examples/demo/mobile/artifacts/PerfMarkMobile_Android_startup5s.pftrace",
+  "globalMetrics": {
+    "avgFps": 36.550548187190905,
+    "minFps": 0.0,
+    "moderateJanks": 0,
+    "severeJanks": 0,
+    "peakMemoryRssMb": 306.0,
+    "avgProcessCpuPct": 117.98603612500011,
+    "totalSamples": 1328
+  },
+  "topSpansByTotal": [
+    {
+      "category": "App",
+      "name": "Startup",
+      "count": 1,
+      "totalMs": 632.337208,
+      "avgMs": 632.337208,
+      "p95Ms": 632.337208,
+      "maxMs": 632.337208,
+      "avgWaitMs": null
+    },
+    {
+      "category": "Async",
+      "name": "DecodeImage",
+      "count": 1,
+      "totalMs": 162.307917,
+      "avgMs": 162.307917,
+      "p95Ms": 162.307917,
+      "maxMs": 162.307917,
+      "avgWaitMs": null
+    },
+    {
+      "category": "App",
+      "name": "RunApp",
+      "count": 1,
+      "totalMs": 16.490333,
+      "avgMs": 16.490333,
+      "p95Ms": 16.490333,
+      "maxMs": 16.490333,
+      "avgWaitMs": 0.05087600000024395
+    },
+    {
+      "category": "UI",
+      "name": "HomePageInit",
+      "count": 1,
+      "totalMs": 14.472834,
+      "avgMs": 14.472834,
+      "p95Ms": 14.472834,
+      "maxMs": 14.472834,
+      "avgWaitMs": 1.8124149999985093
+    },
+    {
+      "category": "Startup",
+      "name": "LoadSettings",
+      "count": 1,
+      "totalMs": 12.534792,
+      "avgMs": 12.534792,
+      "p95Ms": 12.534792,
+      "maxMs": 12.534792,
+      "avgWaitMs": 1.8124149999985093
+    },
+    {
+      "category": "Render",
+      "name": "PresentFrame",
+      "count": 32,
+      "totalMs": 0.564166,
+      "avgMs": 0.0176301875,
+      "p95Ms": 0.03323354999999999,
+      "maxMs": 0.350584,
+      "avgWaitMs": 0.0
+    }
+  ],
+  "topSpansByMax": [
+    {
+      "category": "App",
+      "name": "Startup",
+      "count": 1,
+      "totalMs": 632.337208,
+      "avgMs": 632.337208,
+      "p95Ms": 632.337208,
+      "maxMs": 632.337208,
+      "avgWaitMs": null
+    },
+    {
+      "category": "Async",
+      "name": "DecodeImage",
+      "count": 1,
+      "totalMs": 162.307917,
+      "avgMs": 162.307917,
+      "p95Ms": 162.307917,
+      "maxMs": 162.307917,
+      "avgWaitMs": null
+    },
+    {
+      "category": "App",
+      "name": "RunApp",
+      "count": 1,
+      "totalMs": 16.490333,
+      "avgMs": 16.490333,
+      "p95Ms": 16.490333,
+      "maxMs": 16.490333,
+      "avgWaitMs": 0.05087600000024395
+    },
+    {
+      "category": "UI",
+      "name": "HomePageInit",
+      "count": 1,
+      "totalMs": 14.472834,
+      "avgMs": 14.472834,
+      "p95Ms": 14.472834,
+      "maxMs": 14.472834,
+      "avgWaitMs": 1.8124149999985093
+    },
+    {
+      "category": "Startup",
+      "name": "LoadSettings",
+      "count": 1,
+      "totalMs": 12.534792,
+      "avgMs": 12.534792,
+      "p95Ms": 12.534792,
+      "maxMs": 12.534792,
+      "avgWaitMs": 1.8124149999985093
+    },
+    {
+      "category": "Render",
+      "name": "PresentFrame",
+      "count": 32,
+      "totalMs": 0.564166,
+      "avgMs": 0.0176301875,
+      "p95Ms": 0.03323354999999999,
+      "maxMs": 0.350584,
+      "avgWaitMs": 0.0
+    }
+  ],
+  "topHotFunctions": [
+    {
+      "module": "linker64",
+      "symbol": "__dl_mmap",
+      "samples": 2,
+      "pct": 0.15060240963855423
+    },
+    {
+      "module": "unknown",
+      "symbol": "unknown+0x7CE092F88C",
+      "samples": 2,
+      "pct": 0.15060240963855423
+    },
+    {
+      "module": "linker64",
+      "symbol": "__dl___init_cpu_features_constructor",
+      "samples": 1,
+      "pct": 0.07530120481927711
+    },
+    {
+      "module": "libc.so",
+      "symbol": "syscall",
+      "samples": 1,
+      "pct": 0.07530120481927711
+    },
+    {
+      "module": "linker64",
+      "symbol": "__dl__Z21__libc_shared_globalsv",
+      "samples": 1,
+      "pct": 0.07530120481927711
+    }
+  ],
+  "anomalyAnchors": [
+    {
+      "startMs": 3501.858168,
+      "endMs": 3664.1660850000003,
+      "kind": "span",
+      "level": "Severe",
+      "title": "慢打点 [Async] DecodeImage 162.3ms",
+      "threadName": "com.example.perfmark_mobile!async",
+      "spanName": "DecodeImage"
+    },
+    {
+      "startMs": 2289.479293,
+      "endMs": 2921.816501,
+      "kind": "span",
+      "level": "Severe",
+      "title": "慢打点 [App] Startup 632.3ms",
+      "threadName": "com.example.perfmark_mobile!async",
+      "spanName": "Startup"
+    },
+    {
+      "startMs": 2664.295751,
+      "endMs": 2678.7685850000003,
+      "kind": "span",
+      "level": "Info",
+      "title": "慢打点 [UI] HomePageInit 14.5ms",
+      "threadName": "com.example.perfmark_mobile!perfmark_mobile",
+      "spanName": "HomePageInit",
+      "detail": "wait_time 1.8ms"
+    },
+    {
+      "startMs": 2666.233043,
+      "endMs": 2678.767835,
+      "kind": "span",
+      "level": "Info",
+      "title": "慢打点 [Startup] LoadSettings 12.5ms",
+      "threadName": "com.example.perfmark_mobile!perfmark_mobile",
+      "spanName": "LoadSettings",
+      "detail": "wait_time 1.8ms"
+    },
+    {
+      "startMs": 2289.856835,
+      "endMs": 2306.3471680000002,
+      "kind": "span",
+      "level": "Info",
+      "title": "慢打点 [App] RunApp 16.5ms",
+      "threadName": "com.example.perfmark_mobile!perfmark_mobile",
+      "spanName": "RunApp",
+      "detail": "wait_time 0.1ms"
+    }
+  ],
+  "dataNotes": [
+    "47 个采样帧未能符号化（缺少 unstripped .so 或调试信息），已回退为「模块+偏移」。",
+    "Android Trace 来自 adb + perfetto：业务 Span 来自 atrace（[Category] Name 同步区间 / atrace async 区间），计数器来自 trace_marker 的 C|pid|name|value；CPU 采样需在 perfetto 配置中开启 linux.perf。"
+  ]
+}
