@@ -1,0 +1,17 @@
+{
+  "name": "perfanalyzer-electron-pc-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PerfAnalyzer Electron 三端（Windows/macOS/Linux）性能打点示例",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "start:linux": "electron --no-sandbox .",
+    "build:native": "node-gyp rebuild",
+    "build:native:debug": "node-gyp rebuild --debug"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "node-gyp": "^11.0.0"
+  }
+}

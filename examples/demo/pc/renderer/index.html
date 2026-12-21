@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PerfAnalyzer Electron PC Demo</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="card">
+      <h1>PerfAnalyzer Electron PC Demo</h1>
+      <p class="subtitle">Electron + profiler_sdk N-API 原生模块 · 5 秒启动/帧循环性能打点</p>
+      <div class="stats">
+        <div class="stat">
+          <span>状态</span>
+          <strong id="status">starting</strong>
+        </div>
+        <div class="stat">
+          <span>帧数</span>
+          <strong id="frames">0</strong>
+        </div>
+        <div class="stat">
+          <span>Render RSS</span>
+          <strong id="rss">—</strong>
+        </div>
+      </div>
+      <div class="bar"><div id="progress"></div></div>
+      <p class="hint">
+        打点：Launch/AppStart、Launch/RendererStart、Render/PresentFrame、Parse/ParseDocument、
+        IO/SleepBlocked、Async/DecodeImage、GPU/FrameGpuTimeUs、Memory/RssMb
+      </p>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>

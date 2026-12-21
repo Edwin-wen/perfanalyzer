@@ -397,6 +397,34 @@ mod linux_e2e {
         eprintln!("summary data_notes: {:?}", summary.data_notes);
         assert!(summary.cpu_cores > 0);
         assert!(summary.source_file == path);
+
+        // 可选：验证 Electron PC demo 的业务打点确实被录制到 Trace 中
+        // （仅在具备 tracefs 写权限、录制到 ftrace 业务打点时由脚本设置）。
+        if std::env::var("PA_TEST_EXPECT_PC_DEMO").ok().as_deref() == Some("1") {
+            let has_span = |cat: &str, name: &str| {
+                trace
+                    .spans
+                    .iter()
+                    .any(|s| s.category == cat && s.name == name)
+            };
+            let has_counter = |cat: &str, name: &str| {
+                trace
+                    .counters
+                    .iter()
+                    .any(|c| c.category == cat && c.name == name)
+            };
+            assert!(has_span("Launch", "AppStart"), "缺少 Launch/AppStart Span");
+            assert!(has_span("Render", "PresentFrame"), "缺少 Render/PresentFrame Span");
+            assert!(has_span("Parse", "ParseDocument"), "缺少 Parse/ParseDocument Span");
+            assert!(has_span("IO", "SleepBlocked"), "缺少 IO/SleepBlocked Span");
+            assert!(has_span("Async", "DecodeImage"), "缺少 Async/DecodeImage Span");
+            assert!(has_counter("GPU", "FrameGpuTimeUs"), "缺少 GPU/FrameGpuTimeUs Counter");
+            assert!(has_counter("Memory", "RssMb"), "缺少 Memory/RssMb Counter");
+            assert!(
+                !trace.thread_states.is_empty(),
+                "缺少 sched_switch 线程调度数据（ftrace 未生效？）"
+            );
+        }
     }
 
     /// tracebox 仅 process_stats 录制（非 root 也可用）：验证录制启停、输出非空、解析出内存计数器。
