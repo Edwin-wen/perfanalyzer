@@ -9,6 +9,7 @@ import type {
   RecordEngine,
   StartRecordResult,
   StopRecordResult,
+  TimelineView,
   TraceSummary,
 } from './types';
 
@@ -95,6 +96,13 @@ export const api = {
   saveReport: (args: { path: string; content: string }) => invoke<void>('save_report', args),
 
   readReport: (args: { path: string }) => invoke<string>('read_report', args),
+
+  /** 用 SDK 打点 Span + 性能数据（CPU 采样栈 / 线程等待）生成单文件 HTML 时间线。 */
+  getTimelineView: (dbPath: string) => invoke<TimelineView>('get_timeline_view', { dbPath }),
+
+  /** 把时间线 HTML 导出到本地文件。 */
+  exportTimelineHtml: (dbPath: string, outPath: string) =>
+    invoke<string>('export_timeline_html', { dbPath, outPath }),
 };
 
 /** Turn any thrown value (string, Error, Tauri invoke rejection) into display text. */

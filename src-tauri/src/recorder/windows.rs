@@ -325,6 +325,7 @@ fn merge_with_xperf(kernel_etl: &Path, user_etl: &Path, merged_etl: &Path) -> Op
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct ActiveRecording {
     pub session_id: String,
     pub started_at_ms: i64,
@@ -462,7 +463,6 @@ pub fn cancel_record() {
     let _ = stop_session(KERNEL_SESSION, "");
     RECORDING_ACTIVE.store(false, Ordering::SeqCst);
 }
-
 
 
 

@@ -34,7 +34,7 @@
   * `correlate_metric_spike`：CPU/内存/FPS/GPU 异常拐点前后关联 Span、Counter 与调用栈。
   * `compare_traces`：两份 Trace 的 Span 耗时 Delta 与热点函数变化。
   * `run_readonly_sql`：只读 DuckDB SQL 兜底（禁多语句/写操作/外部文件访问，外层包 `LIMIT 50`）。
-* **React 三栏 AI 诊断工作台**：设备与录制（含 Android / HarmonyOS 设备目标选择）、进程选择、ETL / `.trace` / `.pftrace` / `.ftrace` 拖拽/选择导入（进度 Channel）、PDB/符号目录配置、历史记录与对比模式；全局体检卡片与异常锚点一键诊断；基于 Vercel AI SDK v5 的自定义 `baseUrl`/`apiKey`/`model` 多步工具调用，`fullStream` 驱动工具调用折叠胶囊，Markdown 诊断报告渲染、导出与本地打开。
+* **React 三栏 AI 诊断工作台**：设备与录制（含 Android / HarmonyOS 设备目标选择）、进程选择、ETL / `.trace` / `.pftrace` / `.ftrace` 拖拽/选择导入（进度 Channel）、PDB/符号目录配置、历史记录与对比模式；中间区域展示由后端生成的**单文件本地 HTML 性能时间线**——Span 只来自 `profiler_sdk` 打点，CPU 采样、符号化调用栈与线程阻塞等待来自性能数据（Windows 为 ETL 解析 + DbgHelp 符号还原），支持进程/线程过滤、行粒度、正则跳转、详情面板与导出独立 HTML，不包含 KPL / KLog 逻辑；基于 Vercel AI SDK v5 的自定义 `baseUrl`/`apiKey`/`model` 多步工具调用，`fullStream` 驱动工具调用折叠胶囊，Markdown 诊断报告渲染、导出与本地打开。
 * **合成示例数据**：界面可一键生成 Mock Trace（包含 Sleep 阻塞卡顿、CPU 计算卡顿、异步 Span、计数器、采样栈），无真实录制时也可联调界面与 AI。
 
 ## 快速开始

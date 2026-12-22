@@ -2,6 +2,7 @@ pub mod mock;
 pub mod parser;
 pub mod recorder;
 pub mod storage;
+pub mod timeline;
 
 use crate::recorder as platform_rec;
 use crate::storage::db;
@@ -528,6 +529,20 @@ fn read_report(path: String) -> std::result::Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| e.to_string())
 }
 
+// ------------------- 本地 HTML 时间线（SDK 打点 + 性能数据） -------------------
+
+/// 从已入库的 Trace 生成中间区域展示用的单文件 HTML 时间线。
+#[tauri::command]
+fn get_timeline_view(db_path: String) -> std::result::Result<timeline::TimelineView, String> {
+    timeline::render_timeline_view(&db_path).map_err(|e| e.to_string())
+}
+
+/// 把当前 Trace 的时间线 HTML 导出到用户指定路径。
+#[tauri::command]
+fn export_timeline_html(db_path: String, out_path: String) -> std::result::Result<String, String> {
+    timeline::export_timeline_html(&db_path, &out_path).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -567,7 +582,9 @@ pub fn run() {
             compare_traces,
             run_readonly_sql,
             save_report,
-            read_report
+            read_report,
+            get_timeline_view,
+            export_timeline_html
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

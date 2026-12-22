@@ -1,0 +1,1298 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>性能时间线</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 13px/1.4 Consolas, "Courier New", monospace; color: #222;
+         display: flex; flex-direction: column; background: #f6f6f6; }
+  #metaBar { padding: 4px 10px; background: #263238; color: #cfd8dc; font-size: 12px;
+             flex: none; }
+  #metaBar .warn-badge { color: #ffcc80; cursor: help; }
+  #metaBar .ok-badge { color: #a5d6a7; }
+  #controls { padding: 6px 10px; background: #eceff1; border-bottom: 1px solid #cfd8dc;
+              flex: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #controls label { font-size: 12px; color: #455a64; }
+  #controls select, #controls input[type=text] { font: 12px Consolas, monospace; }
+  #controls input[type=text] { width: 220px; }
+  #legend { font-size: 11px; color: #607d8b; margin-left: auto; }
+  .lg { display: inline-block; width: 10px; height: 10px; border: 1px solid #90a4ae;
+        vertical-align: -1px; margin: 0 2px 0 8px; }
+  #main { flex: 1; display: flex; min-height: 0; }
+  #timeline { flex: 1; min-width: 300px; position: relative; background: #fafafa;
+              border-right: 1px solid #cfd8dc; }
+  #scroll { position: absolute; inset: 0; overflow: auto; }
+  #spacer { width: 1px; }
+  #viewport { position: absolute; left: 0; right: 0; }
+  .row { display: flex; align-items: center; height: 22px; border-bottom: 1px solid #eee;
+         cursor: pointer; white-space: nowrap; overflow: hidden; }
+  .row:hover { filter: brightness(0.96); }
+  .row.span-active { background: #e9f7e4; }
+  .row.sample-only { background: #fff6d9; }
+  .row.sel { outline: 2px solid #1565c0; outline-offset: -2px; background: #e3f2fd !important; }
+  .row.flash { animation: flash 1.2s ease-out 2; }
+  @keyframes flash { 0% { background: #ffe082; } 100% { background: transparent; } }
+  .row.wait-active { background: #ffebee; box-shadow: inset 3px 0 0 #e53935; }
+  .tlabel { flex: none; width: 72px; text-align: right; padding-right: 6px;
+            color: #90a4ae; font-size: 11px; }
+  .tlabel.tick { color: #37474f; font-weight: bold; }
+  .rc { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .chip { display: inline-block; border: 1px solid #81c784; background: #f1f8e9;
+          border-radius: 3px; padding: 0 4px; margin: 0 3px; font-size: 12px;
+          max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+  .chip.trunc { border-style: dashed; }
+  .chip.sample { border-color: #ffb74d; background: #fff3e0; }
+  .chip.wait { border-color: #ef5350; background: #ffebee; color: #b71c1c; }
+  .waitbox { border: 1px solid #ef9a9a; border-left: 4px solid #e53935;
+             background: #fff8f1; border-radius: 3px; padding: 4px 8px; margin: 4px 0 8px; }
+  .tg { color: #7b1fa2; margin: 0 4px 0 6px; font-size: 12px; }
+  .more { color: #90a4ae; margin: 0 4px; }
+  #detail { flex: 0 0 33.333%; width: 33.333%; min-width: 300px; overflow: auto; padding: 8px 10px;
+            background: #fff; }
+  #detail h3 { margin: 4px 0; font-size: 13px; color: #1565c0; }
+  #detail h4 { margin: 10px 0 2px; font-size: 12px; color: #00695c;
+               border-bottom: 1px dashed #b2dfdb; padding-bottom: 2px; }
+  #detail .stackline { white-space: pre-wrap; word-break: break-all; padding: 0 2px; }
+  .fr.c0 { color: #1b5e20; }   /* 应用 / 第三方模块 */
+  .fr.c1 { color: #0d47a1; }   /* 系统用户态模块 */
+  .fr.c2 { color: #b71c1c; }   /* 内核 */
+  .fr.c3 { color: #616161; }   /* 未解析 / 未知 */
+  .fr { border-left: 3px solid transparent; }
+  .fr.c0 { border-color: #43a047; } .fr.c1 { border-color: #1e88e5; }
+  .fr.c2 { border-color: #e53935; } .fr.c3 { border-color: #bdbdbd; }
+  .kv { color: #455a64; }
+  .empty { color: #9e9e9e; padding: 1em; }
+  /* ── 线程折叠分组（SDK span 路径 / CPU 采样共用） ── */
+  .thr-group { border-top: 1px solid #e0e0e0; }
+  .thr-header { padding: 3px 6px; font-size: 12px; cursor: pointer; display: flex;
+                align-items: center; gap: 6px; user-select: none; }
+  .thr-header:hover { background: #e8eaf6; }
+  .thr-header .arrow { display: inline-block; width: 12px; color: #78909c;
+                       transition: transform 0.15s; text-align: center; }
+  .thr-header .arrow.open { transform: rotate(90deg); }
+  .thr-name { color: #37474f; font-weight: bold; }
+  .thr-stats { color: #ff8f00; font-size: 11px; white-space: nowrap; }
+  .thr-key { color: #607d8b; font-size: 11px; overflow: hidden; text-overflow: ellipsis;
+             white-space: nowrap; margin-left: auto; min-width: 0; }
+  .thr-group.span-first > .thr-header { background: #f1f8e9; }
+  .thr-group.span-first > .thr-header .thr-name { color: #2e7d32; }
+  .cpu-samples, .span-lines { display: none; padding: 2px 0 4px 18px; }
+  .cpu-samples.open, .span-lines.open { display: block; }
+  .cpu-sample-line { font-size: 11px; color: #455a64; margin-top: 4px; }
+  .cpu-sample-stack { padding: 1px 0 2px 10px; font-size: 11px;
+                      font-family: Consolas, "Courier New", monospace; max-height: 300px; overflow-y: auto; }
+  .cpu-sample-stack .stackline { white-space: pre-wrap; word-break: break-all; padding: 0 2px; }
+  /* ── 顶部概览时间线（minimap） ── */
+  #overview { flex: none; position: relative; background: #fff; border-bottom: 1px solid #cfd8dc;
+              display: none; }
+  #overview canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #ovOverlay { cursor: crosshair; }
+  #ovTip { position: fixed; z-index: 30; display: none; pointer-events: none;
+           background: #fff; border: 1px solid #90a4ae; border-radius: 4px;
+           padding: 6px 9px; font: 11px/1.6 Consolas, "Courier New", monospace;
+           color: #37474f; max-width: 560px; white-space: nowrap;
+           box-shadow: 2px 2px 8px rgba(0,0,0,.18); }
+  #ovTip .tt { color: #1565c0; font-weight: bold; }
+  #ovTip .tlane { color: #607d8b; margin: 2px 0; }
+  #ovTip .tspan { color: #37474f; }
+  /* ── 空洞折叠行 ── */
+  .row-gap { background: #f5f5f5; color: #78909c; font-style: italic; cursor: pointer;
+             border-bottom: 2px dashed #b0bec5; justify-content: center; gap: 8px; }
+  .row-gap:hover { background: #eceff1; }
+  .gap-chip { display: inline-block; border: 1px dashed #90a4ae; background: #fafafa;
+              border-radius: 3px; padding: 0 6px; font-size: 11px; color: #546e7a; }
+  .gap-chip.pre-first { border-color: #ffb74d; background: #fff8e1; color: #e65100; }
+  .gap-chip.post-sdk { border-color: #81c784; background: #f1f8e9; color: #2e7d32; }
+  .gap-chip.no-observe { border-color: #b0bec5; background: #eceff1; color: #546e7a; }
+  .gap-detail { padding: 8px 10px; margin: 6px 0; background: #fff8e1; border: 1px solid #ffcc80;
+                border-radius: 4px; font-size: 12px; color: #455a64; }
+  .gap-detail b { color: #e65100; }
+</style>
+</head>
+<body>
+<div id="metaBar"></div>
+<div id="controls">
+  <label>进程 <select id="pidSel"></select></label>
+  <label>线程 <select id="tidSel"></select></label>
+  <label>行粒度 <select id="granSel"></select></label>
+  <label>跳转 <input type="text" id="jumpInput" placeholder="ms 数字 / span 名 / 符号 / 正则"></label>
+  <button id="jumpBtn">跳转</button>
+  <span id="legend">
+    <span class="lg" style="background:#e9f7e4"></span>SDK Span
+    <span class="lg" style="background:#fff6d9"></span>仅 CPU 采样
+    <span class="lg" style="background:#fafafa" title="该行内目标进程无 span 且无采样"></span>无目标进程数据
+    <span class="lg" style="background:#ffebee; border-color:#e53935" title="该行有 SDK span 的线程处于 ETL 调度等待区间（阻塞/IO/睡眠，无 CPU 消耗），右侧面板可见等待时长与原因"></span>埋点线程阻塞等待
+  </span>
+</div>
+<div id="overview"><canvas id="ovCanvas"></canvas><canvas id="ovOverlay"></canvas></div>
+<div id="ovTip"></div>
+<div id="main">
+  <div id="timeline"><div id="scroll"><div id="spacer"></div><div id="viewport"></div></div></div>
+  <div id="detail"><div class="empty">点击左侧任意时间行查看该时刻的打点路径与调用栈详情</div></div>
+</div>
+
+<script id="timeline-data" type="application/json">__TIMELINE_DATA_PLACEHOLDER__</script>
+<script>
+(function () {
+  "use strict";
+  var ROW_H = 22, BUF = 8, GUTTER = 72;
+  var D = null;                 // timeline data（由生成器注入）
+  var G = 1;                    // 当前行粒度 ms
+  var startMs = 0, endMs = 1, rowCount = 1, tickMs = 1;
+  var rowSpans = null, rowWaits = null;
+  var pidFilter = 0, tidFilter = 0, tidFilterPid = 0, selectedRow = -1;
+  var jumpFlashMs = null, flashTimer = 0;
+  var displayRows = null, effectiveRowCount = 0, logicalToDisplayMap = null;
+
+  // 按 SDK category 区分的概览块颜色（未分类的 span 使用第一个颜色）
+  var CAT_COLORS = ["#42a5f5", "#66bb6a", "#ffa726", "#ab47bc", "#26c6da", "#ec407a",
+                    "#8d6e63", "#9ccc65", "#7e57c2", "#ff7043", "#5c6bc0", "#26a69a"];
+  function catColor(ci) {
+    if (ci == null || ci < 0) return "#78909c";
+    return CAT_COLORS[ci % CAT_COLORS.length];
+  }
+
+  // 常见 CSwitch 等待原因的含义提示（悬停可见）
+  var WAIT_REASON_HINT = {
+    "WrAlertByThreadId": "用户态锁等待（SRWLock/WaitOnAddress，含 C++ 静态初始化守卫）",
+    "WrUserRequest": "用户模式同步等待（WaitForSingleObject/事件/信号量）",
+    "UserRequest": "用户模式同步等待（WaitForSingleObject/事件/信号量）",
+    "WrExecutive": "内核对象等待（Executive）",
+    "Executive": "内核延时等待（Sleep/KeDelayExecutionThread）",
+    "WrDelayExecution": "延时等待（Sleep）",
+    "DelayExecution": "延时等待（Sleep）",
+    "PageWait": "缺页等待（内存换入 IO）",
+    "WrPageIn": "缺页换入（磁盘 IO）",
+    "WrPageOut": "页面换出（磁盘 IO）",
+    "Suspended": "线程被挂起",
+    "WrSuspended": "线程被挂起",
+    "WrQueue": "等待队列（线程池工作项 / IO 完成）",
+    "WrLpcReceive": "等待 LPC/ALPC 消息（跨进程调用）",
+    "WrLpcReply": "等待 LPC/ALPC 回复（跨进程调用）",
+    "WrDispatchInt": "等待分发中断",
+    "WrResource": "等待资源（内核资源）",
+    "WrPushLock": "等待 PushLock",
+    "WrMutex": "等待 Mutex",
+    "WrFastMutex": "等待 FastMutex",
+    "WrEventPair": "等待 EventPair",
+    "WrIoRing": "等待 IO Ring",
+    "WrMdlWait": "等待 MDL",
+    "WrPageIn2": "缺页换入"
+  };
+  function waitReason(i) {
+    var r = (D.wait_reasons || [])[i];
+    return r === undefined ? "?" : r;
+  }
+
+  // ── 数据加载（内嵌优先；占位符或解析失败时尝试 fetch 同目录 JSON） ──
+  function load(cb) {
+    var el = document.getElementById("timeline-data");
+    var txt = (el && el.textContent || "").trim();
+    if (txt && txt.indexOf("TIMELINE_DATA_PLACEHOLDER") < 0) {
+      var data = null, perr = null;
+      try { data = JSON.parse(txt); } catch (e) { perr = e; }
+      if (data !== null) {
+        try { cb(data); } catch (e) {
+          document.getElementById("detail").innerHTML =
+            '<div class="empty">初始化失败: ' + esc(e && e.message || String(e)) +
+            '（详见浏览器控制台）</div>';
+          if (window.console && console.error) console.error(e);
+        }
+        return;
+      }
+      document.getElementById("detail").innerHTML =
+        '<div class="empty">内嵌数据 JSON 解析失败: ' +
+        esc(perr && perr.message || String(perr)) + '；尝试 fetch("timeline_data.json")…</div>';
+    }
+    if (typeof fetch !== "function") {
+      document.getElementById("detail").innerHTML =
+        '<div class="empty">数据加载失败：页面无内嵌时间线数据。</div>';
+      return;
+    }
+    fetch("timeline_data.json").then(function (r) { return r.json(); }).then(cb,
+      function () {
+        document.getElementById("detail").innerHTML =
+          '<div class="empty">数据加载失败：页面无内嵌数据，且 fetch("timeline_data.json") ' +
+          "也不可用；请重新生成时间线页面。</div>";
+      });
+  }
+
+  // ── 工具 ──
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function fmtMs(v) {
+    if (Math.abs(v) >= 100) return String(Math.round(v));
+    return (Math.round(v * 10) / 10).toString();
+  }
+  function nameAt(i) { return D.nametab[i] || ("#" + i); }
+  function catAt(i) { return (D.cattab || [])[i] || ""; }
+  function symAt(i) { return D.symtab[i] || [3, "?"]; }
+  function spanTitle(sp) {
+    var c = catAt(sp.ci);
+    return (c ? "[" + c + "] " : "") + nameAt(sp.ni);
+  }
+  function pidOfProc(pi) { return D.processes[pi].pid; }
+  function threadName(pid, tid) {
+    for (var i = 0; i < D.processes.length; i++) {
+      var p = D.processes[i];
+      if (p.pid === pid && p.threads && p.threads[String(tid)] !== undefined)
+        return p.threads[String(tid)];
+    }
+    return "PID " + pid + " TID " + tid;
+  }
+  // pid:tid 前缀 + 线程名（无名线程只显示 pid:tid）
+  function threadLabel(pid, tid) {
+    var nm = threadName(pid, tid);
+    if (/^(?:PID \d+ )?TID \d+$/.test(nm) || nm === pid + ":" + tid) return pid + ":" + tid;
+    return pid + ":" + tid + " " + nm;
+  }
+  // 过滤值格式 "pid:tid"（tidFilterPid=0 表示不限 pid）
+  function tidSelMatch(pid, tid) {
+    if (tidFilter === 0) return true;
+    if (tid !== tidFilter) return false;
+    return tidFilterPid === 0 || pid === tidFilterPid;
+  }
+  function spanMatch(sp) {
+    if (pidFilter !== 0 && pidOfProc(sp.pi) !== pidFilter) return false;
+    if (tidFilter !== 0 && !tidSelMatch(pidOfProc(sp.pi), sp.tid)) return false;
+    return true;
+  }
+  function sampleMatch(sm) {
+    if (pidFilter !== 0 && sm[1] !== pidFilter) return false;
+    if (tidFilter !== 0 && !tidSelMatch(sm[1], sm[2])) return false;
+    return true;
+  }
+
+  // ── 索引构建（粒度变化时重建） ──
+  function buildIndex() {
+    rowCount = Math.max(1, Math.ceil((endMs - startMs + 1e-9) / G));
+    rowSpans = new Array(rowCount);
+    rowWaits = new Array(rowCount);
+    D.processes.forEach(function (p, pi) {
+      (p.spans || []).forEach(function (sp) {
+        var r0 = Math.max(0, Math.floor((sp[2] - startMs) / G));
+        var r1 = Math.min(rowCount - 1, Math.floor((Math.max(sp[3], sp[2]) - startMs) / G));
+        var ref = { pi: pi, tid: sp[0], ni: sp[1], b: sp[2], e: sp[3], d: sp[4],
+                    tr: sp[5], ci: sp[6] || 0 };
+        for (var r = r0; r <= r1; r++)
+          (rowSpans[r] || (rowSpans[r] = [])).push(ref);
+      });
+    });
+    // 线程阻塞等待区间: [pid, tid, t0, t1, wakerPid, wakerTid, waitReasonIdx, readyReasonIdx]
+    (D.waits || []).forEach(function (w) {
+      var r0 = Math.max(0, Math.floor((w[2] - startMs) / G));
+      var r1 = Math.min(rowCount - 1, Math.floor((w[3] - 1e-9 - startMs) / G));
+      for (var r = r0; r <= r1; r++) (rowWaits[r] || (rowWaits[r] = [])).push(w);
+    });
+    // 刻度间隔：总时长内约 40 条以内的标签
+    var cands = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000];
+    tickMs = cands[cands.length - 1];
+    for (var i = 0; i < cands.length; i++)
+      if ((endMs - startMs) / cands[i] <= 40) { tickMs = cands[i]; break; }
+  }
+
+  // ── 空洞折叠：构建显示行列表 ──
+  function buildDisplayMap() {
+    var gaps = (D.meta && D.meta.gaps) || [];
+    if (!gaps.length) {
+      displayRows = null;
+      effectiveRowCount = rowCount;
+      logicalToDisplayMap = null;
+      return;
+    }
+    displayRows = [];
+    logicalToDisplayMap = new Array(rowCount);
+    var gi = 0;
+    for (var r = 0; r < rowCount; r++) {
+      if (gi < gaps.length && r === gaps[gi][0]) {
+        displayRows.push({ type: "gap", gap: gaps[gi] });
+        for (var rr = gaps[gi][0]; rr <= gaps[gi][1]; rr++)
+          logicalToDisplayMap[rr] = displayRows.length - 1;
+        r = gaps[gi][1];
+        gi++;
+      } else {
+        displayRows.push({ type: "data", row: r });
+        logicalToDisplayMap[r] = displayRows.length - 1;
+      }
+    }
+    effectiveRowCount = displayRows.length;
+  }
+  function logicalToDisplay(logicalRow) {
+    if (!logicalToDisplayMap) return logicalRow;
+    if (logicalRow < 0 || logicalRow >= rowCount) return -1;
+    return logicalToDisplayMap[logicalRow];
+  }
+
+  function gapLabelClass(gap) {
+    var label = gap[4];
+    if (label.indexOf("启动加载") >= 0) return "pre-first";
+    if (label.indexOf("SDK") >= 0 && label.indexOf("覆盖") >= 0) return "post-sdk";
+    return "no-observe";
+  }
+  function buildGapRow(gap, displayIdx) {
+    var div = document.createElement("div");
+    div.className = "row row-gap";
+    div.dataset.displayIdx = displayIdx;
+    div.dataset.gapFrom = gap[0];
+    div.dataset.gapTo = gap[1];
+    if (logicalToDisplay(selectedRow) === displayIdx) div.classList.add("sel");
+    var tl = document.createElement("span");
+    tl.className = "tlabel";
+    tl.textContent = fmtMs(gap[2]);
+    tl.title = "空洞: " + fmtMs(gap[2]) + " – " + fmtMs(gap[3]) + "ms  (" + (gap[1] - gap[0] + 1) + " 行)";
+    div.appendChild(tl);
+    var rc = document.createElement("span");
+    rc.className = "rc";
+    var chip = document.createElement("span");
+    chip.className = "gap-chip " + gapLabelClass(gap);
+    chip.textContent = "⏐ " + gap[4] + " " + fmtMs(gap[2]) + "–" + fmtMs(gap[3]) + "ms";
+    chip.title = "该区间无 SDK 打点、无 CPU 采样；阻塞等待不随行渲染，点击查看\n共 " +
+      (gap[1] - gap[0] + 1) + " 行（" + fmtMs(gap[2]) + "–" + fmtMs(gap[3]) + "ms）";
+    rc.appendChild(chip);
+    div.appendChild(rc);
+    return div;
+  }
+
+  // ── 样本二分定位（samples 已按时间升序） ──
+  function samplesInRange(t0, t1) {
+    var S = D.samples || [], lo = 0, hi = S.length;
+    while (lo < hi) { var m = (lo + hi) >> 1; if (S[m][0] < t0) lo = m + 1; else hi = m; }
+    var res = [];
+    for (var i = lo; i < S.length && S[i][0] < t1; i++) if (sampleMatch(S[i])) res.push(S[i]);
+    return res;
+  }
+
+  // 统计某线程在 [t0,t1) 内的 CPU 采样数
+  function countSamples(pid, tid, t0, t1) {
+    var S = D.samples || [], lo = 0, hi = S.length;
+    while (lo < hi) { var m = (lo + hi) >> 1; if (S[m][0] < t0) lo = m + 1; else hi = m; }
+    var n = 0;
+    for (var i = lo; i < S.length && S[i][0] < t1; i++)
+      if (S[i][1] === pid && S[i][2] === tid) n++;
+    return n;
+  }
+
+  // ── 栈关键帧：最顶层应用模块帧 + 叶子帧（存储顺序 叶→根） ──
+  function stackKeyFrames(stack) {
+    if (!stack || !stack.length) return { top: "(无栈)", leaf: "" };
+    var leaf = symAt(stack[0])[1];
+    var top = "";
+    for (var i = stack.length - 1; i >= 0; i--)
+      if (symAt(stack[i])[0] === 0) { top = symAt(stack[i])[1]; break; }
+    return { top: top || symAt(stack[stack.length - 1])[1], leaf: leaf };
+  }
+
+  // ── 顶部 meta 栏 ──
+  function renderMetaBar() {
+    var m = D.meta || {}, h = [];
+    var title = m.app_name || "Trace";
+    if (m.platform) title += " · " + m.platform;
+    h.push(esc(title));
+    var totalSpans = 0;
+    (D.processes || []).forEach(function (p) { totalSpans += (p.spans || []).length; });
+    h.push("SDK 打点: " + totalSpans + " 个");
+    h.push("窗口: " + fmtMs(m.start_ms) + "–" + fmtMs(m.end_ms) + "ms");
+    h.push("样本: " + esc(m.samples_source || "none") + " × " + ((D.samples || []).length));
+    if ((D.samples || []).length)
+      h.push("符号化: " + (Math.round((m.symbol_resolved_ratio || 0) * 1000) / 10) + "%");
+    else
+      h.push("符号化: —（无采样栈）");
+    var waitN = (D.waits || []).length;
+    if (waitN) {
+      var minMs = (m.waits && m.waits.min_ms != null) ? m.waits.min_ms : 10;
+      h.push("阻塞等待: " + waitN + " 段 (≥" + minMs + "ms)");
+    }
+    if (m.generated) h.push("生成: " + esc(m.generated));
+    if (m.warnings && m.warnings.length)
+      h.push('<span class="warn-badge" title="' + esc(m.warnings.join("\n")) +
+        '">⚠️ ' + m.warnings.length + " 条数据说明</span>");
+    else
+      h.push('<span class="ok-badge">✓ 数据已载入</span>');
+    document.getElementById("metaBar").innerHTML = h.join(" ｜ ");
+  }
+
+  // ── 控件 ──
+  function buildControls() {
+    var pidSel = document.getElementById("pidSel"), granSel = document.getElementById("granSel");
+    pidSel.innerHTML = '<option value="0">全部进程</option>' + D.processes.map(function (p) {
+      var label = "PID " + p.pid + " (" + (p.name || p.type_label || "进程") + ")";
+      return '<option value="' + p.pid + '">' + esc(label) + "</option>";
+    }).join("");
+    var base = D.meta.row_ms;
+    var gvals = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000].filter(
+      function (v) { return v >= base; });
+    granSel.innerHTML = gvals.map(function (v) {
+      return '<option value="' + v + '"' + (v === G ? " selected" : "") + ">" + v + "ms</option>";
+    }).join("");
+    rebuildThreadSel();
+    pidSel.onchange = function () { pidFilter = +pidSel.value; rebuildThreadSel(); rebuildFiltered(); };
+    document.getElementById("tidSel").onchange = function () {
+      var v = this.value;
+      if (!v || v === "0") { tidFilter = 0; tidFilterPid = 0; }
+      else {
+        var c = v.indexOf(":");
+        tidFilterPid = c > 0 ? +v.slice(0, c) : 0;
+        tidFilter = c > 0 ? +v.slice(c + 1) : +v;
+      }
+      rebuildFiltered();
+    };
+    granSel.onchange = function () {
+      var oldG = G, row = Math.round(document.getElementById("scroll").scrollTop / ROW_H);
+      G = +granSel.value;
+      buildIndex();
+      buildDisplayMap();
+      updateSpacer();
+      document.getElementById("scroll").scrollTop = row * (oldG / G) * ROW_H;
+      // 粒度变化后原行号含义改变：按时间点换算到新行并刷新右侧面板
+      var tOld = startMs + row * oldG + oldG / 2;
+      var newRow = Math.max(0, Math.min(rowCount - 1, Math.floor((tOld - startMs) / G)));
+      selectedRow = newRow;
+      rerender(true);
+      showDetail(newRow);
+    };
+    document.getElementById("jumpBtn").onclick = doJump;
+    document.getElementById("jumpInput").onkeydown = function (e) {
+      if (e.key === "Enter") doJump();
+    };
+  }
+
+  // 筛选变化后重绘；右侧面板同步刷新选中行
+  function rebuildFiltered() {
+    rerender(true);
+    if (selectedRow >= 0) showDetail(selectedRow);
+  }
+
+  function rebuildThreadSel() {
+    var pairs = {};
+    D.processes.forEach(function (p) {
+      if (pidFilter !== 0 && p.pid !== pidFilter) return;
+      Object.keys(p.threads || {}).forEach(function (t) { pairs[p.pid + "/" + (+t)] = 1; });
+    });
+    (D.samples || []).forEach(function (s) {
+      if (pidFilter !== 0 && s[1] !== pidFilter) return;
+      pairs[s[1] + "/" + s[2]] = 1;
+    });
+    (D.waits || []).forEach(function (w) {
+      if (pidFilter !== 0 && w[0] !== pidFilter) return;
+      pairs[w[0] + "/" + w[1]] = 1;
+    });
+    var keys = Object.keys(pairs).map(function (k) {
+      var a = k.split("/");
+      return [+a[0], +a[1]];
+    }).sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    document.getElementById("tidSel").innerHTML =
+      '<option value="0">全部线程</option>' + keys.map(function (pt) {
+        return '<option value="' + pt[0] + ":" + pt[1] + '">' +
+          esc(threadLabel(pt[0], pt[1])) + "</option>";
+      }).join("");
+    tidFilter = 0;
+    tidFilterPid = 0;
+  }
+
+  // ── 跳转：ms 数字，或正则（匹配 span 名 / 样本栈帧符号，重复执行跳到下一个匹配行） ──
+  var jumpQuery = null, jumpMatches = null;
+
+  function collectJumpMatches(rx) {
+    var ms = [];
+    D.processes.forEach(function (p) {
+      (p.spans || []).forEach(function (sp) {
+        var nm = nameAt(sp[1]);
+        var full = (catAt(sp[6]) ? catAt(sp[6]) + " " : "") + nm;
+        if (rx.test(nm) || rx.test(full))
+          ms.push({ t: sp[2], label: "span " + nm + " (pid " + p.pid + ")" });
+      });
+    });
+    var S = D.samples || [];
+    for (var i = 0; i < S.length; i++) {
+      var st = S[i][4] || [];
+      for (var j = 0; j < st.length; j++)
+        if (rx.test(symAt(st[j])[1])) {
+          ms.push({ t: S[i][0], label: "样本栈帧 " + symAt(st[j])[1] + " (pid " + S[i][1] + ")" });
+          break;  // 每个样本只记一条
+        }
+    }
+    ms.sort(function (a, b) { return a.t - b.t; });
+    // 按 ms 行去重：每行只保留最早的匹配，计数即"匹配行数"
+    var seen = {}, rows = [];
+    ms.forEach(function (m) {
+      var r = Math.max(0, Math.min(rowCount - 1, Math.floor((m.t - startMs) / G)));
+      if (!seen[r]) { seen[r] = 1; rows.push(m); }
+    });
+    return rows;
+  }
+
+  function doJump() {
+    var q = document.getElementById("jumpInput").value.trim();
+    if (!q) return;
+    var target = null;
+    if (/^-?\d+(\.\d+)?$/.test(q)) {
+      target = +q;
+      jumpQuery = null;
+    } else {
+      var rx;
+      try { rx = new RegExp(q, "i"); } catch (e) { alert("正则错误: " + e.message); return; }
+      if (q !== jumpQuery) {
+        jumpQuery = q;
+        jumpMatches = collectJumpMatches(rx);
+      }
+      if (!jumpMatches.length) {
+        alert("正则未匹配到任何 span / 样本栈帧");
+        jumpQuery = null; return;
+      }
+      // 当前行（若已选中）之后的下一个匹配；没有则回到第一个（循环）
+      var ref = selectedRow >= 0 ? startMs + (selectedRow + 1) * G : -Infinity;
+      var idx = 0;
+      for (var i = 0; i < jumpMatches.length; i++)
+        if (jumpMatches[i].t >= ref) { idx = i; break; }
+      target = jumpMatches[idx].t;
+      document.getElementById("jumpInput").title = jumpMatches[idx].label +
+        "（第 " + (idx + 1) + "/" + jumpMatches.length + " 个匹配行，再按跳转到下一个）";
+    }
+    var r = Math.max(0, Math.min(rowCount - 1, Math.floor((target - startMs) / G)));
+    var dIdx = logicalToDisplay(r);
+    if (dIdx < 0) return;
+    document.getElementById("scroll").scrollTop = dIdx * ROW_H;
+    jumpFlashMs = target;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(function () { jumpFlashMs = null; rerender(false); }, 3000);
+    rerender(false);
+    selectRow(r, true);
+  }
+
+  // ── 渲染 ──
+  function updateSpacer() {
+    document.getElementById("spacer").style.height = (effectiveRowCount * ROW_H) + "px";
+  }
+
+  function rerender(keepSel) {
+    renderViewport();
+  }
+
+  function renderViewport() {
+    var scroll = document.getElementById("scroll"), vp = document.getElementById("viewport");
+    var top = scroll.scrollTop, h = scroll.clientHeight;
+    var d0 = Math.max(0, Math.floor(top / ROW_H) - BUF);
+    var d1 = Math.min(effectiveRowCount - 1, Math.ceil((top + h) / ROW_H) + BUF);
+    var frag = document.createDocumentFragment();
+    for (var d = d0; d <= d1; d++) {
+      var dr = displayRows ? displayRows[d] : { type: "data", row: d };
+      if (dr.type === "gap") frag.appendChild(buildGapRow(dr.gap, d));
+      else frag.appendChild(buildRow(dr.row));
+    }
+    while (vp.firstChild) vp.removeChild(vp.firstChild);
+    vp.appendChild(frag);
+    vp.style.top = (d0 * ROW_H) + "px";
+  }
+
+  function buildRow(r) {
+    var t0 = startMs + r * G, t1 = t0 + G;
+    var div = document.createElement("div");
+    div.className = "row";
+    div.dataset.r = r;
+    if (r === selectedRow) div.classList.add("sel");
+    var spans = (rowSpans[r] || []).filter(spanMatch);
+    var samples = samplesInRange(t0, t1);
+    if (spans.length) div.classList.add("span-active");
+    else if (samples.length) div.classList.add("sample-only");
+    if (jumpFlashMs !== null && jumpFlashMs >= t0 && jumpFlashMs < t1)
+      div.classList.add("flash");
+
+    // 时间标签：每行都显示该行起始 ms，主刻度加粗
+    var tl = document.createElement("span");
+    var isTick = Math.abs(((t0 - startMs) / tickMs) - Math.round((t0 - startMs) / tickMs)) < 1e-6;
+    tl.className = "tlabel" + (isTick ? " tick" : "");
+    tl.textContent = fmtMs(t0);
+    tl.title = "行 " + r + ": " + fmtMs(t0) + " – " + fmtMs(t1) + "ms";
+    div.appendChild(tl);
+
+    var rc = document.createElement("span");
+    rc.className = "rc";
+
+    // span 按线程分组：显示最深的 3 个（不同 category 以左边框颜色区分）
+    var groups = {};
+    if (spans.length) {
+      spans.forEach(function (sp) {
+        var k = pidOfProc(sp.pi) + "/" + sp.tid;
+        (groups[k] || (groups[k] = [])).push(sp);
+      });
+      Object.keys(groups).forEach(function (k) {
+        var g = groups[k].slice().sort(function (a, b) { return b.d - a.d; });
+        var tg = document.createElement("span");
+        tg.className = "tg";
+        tg.textContent = "[" + threadLabel(+k.split("/")[0], +k.split("/")[1]) + "]";
+        rc.appendChild(tg);
+        g.slice(0, 3).forEach(function (sp) {
+          var c = document.createElement("span");
+          c.className = "chip" + (sp.tr ? " trunc" : "");
+          c.style.marginLeft = (Math.min(sp.d, 8) * 6) + "px";
+          c.style.borderLeft = "3px solid " + catColor(sp.ci);
+          c.textContent = (sp.tr ? "*" : "") + nameAt(sp.ni);
+          c.title = spanTitle(sp) + "\n" + fmtMs(sp.b) + " → " + fmtMs(sp.e) +
+            "ms  深度 " + sp.d + (sp.tr ? "  (END 缺失, 时长为上界)" : "");
+          rc.appendChild(c);
+        });
+        if (g.length > 3) {
+          var m2 = document.createElement("span");
+          m2.className = "more"; m2.textContent = "+" + (g.length - 3);
+          m2.title = g.slice(3).map(function (sp) {
+            return "  ".repeat(sp.d) + spanTitle(sp); }).join("\n");
+          rc.appendChild(m2);
+        }
+      });
+    }
+
+    // 阻塞等待芯片: 该行有 span 的线程同时处于 ETL 调度等待区间
+    if (spans.length) {
+      var waitHit = (rowWaits[r] || []).filter(function (w) {
+        if (pidFilter !== 0 && w[0] !== pidFilter) return false;
+        if (tidFilter !== 0 && !tidSelMatch(w[0], w[1])) return false;
+        return !!groups[w[0] + "/" + w[1]];
+      });
+      if (waitHit.length) {
+        div.classList.add("wait-active");
+        var cw = document.createElement("span");
+        cw.className = "chip wait";
+        cw.textContent = "⏸×" + waitHit.length;
+        cw.title = "埋点线程阻塞等待（详见右侧面板）:\n" + waitHit.map(function (w) {
+          return threadName(w[0], w[1]) + "  " + fmtMs(w[2]) + "→" + fmtMs(w[3]) +
+            "ms  " + waitReason(w[6]) + "  ← 唤醒者 " + (w[5] >= 0 ? w[4] + ":" + w[5] : "未记录");
+        }).join("\n");
+        rc.appendChild(cw);
+      }
+    }
+
+    // 样本关键帧芯片（最多 3 个）
+    samples.slice(0, 3).forEach(function (sm) {
+      var kf = stackKeyFrames(sm[4]);
+      var c = document.createElement("span");
+      c.className = "chip sample";
+      c.textContent = "⌁ " + threadName(sm[1], sm[2]) + ": " + kf.top +
+        (kf.leaf && kf.leaf !== kf.top ? " ⇠ " + kf.leaf : "");
+      c.title = "pid " + sm[1] + " tid " + sm[2] + " cpu " + sm[3] + " @" +
+        fmtMs(sm[0]) + "ms\n根: " + kf.top + "\n叶: " + kf.leaf + "\n（点击行查看完整栈）";
+      rc.appendChild(c);
+    });
+    if (samples.length > 3) {
+      var m3 = document.createElement("span");
+      m3.className = "more"; m3.textContent = "+" + (samples.length - 3) + " 采样";
+      rc.appendChild(m3);
+    }
+
+    if (!spans.length && !samples.length) rc.textContent = "";
+    div.appendChild(rc);
+    return div;
+  }
+
+  // ── 详情面板 ──
+  function selectRow(r, scrollInto) {
+    selectedRow = r;
+    if (OV) OV.syncRow(r);
+    if (scrollInto) {
+      var scroll = document.getElementById("scroll");
+      var displayIdx = logicalToDisplay(r);
+      if (displayIdx < 0) return;
+      var y = displayIdx * ROW_H;
+      if (y < scroll.scrollTop || y + ROW_H > scroll.scrollTop + scroll.clientHeight)
+        scroll.scrollTop = y - scroll.clientHeight / 2;
+    }
+    renderViewport();
+    showDetail(r);
+  }
+
+  function activeSpansOfRow(r) {
+    return (rowSpans[r] || []).filter(spanMatch);
+  }
+
+  function showDetail(r) {
+    var t0 = startMs + r * G, t1 = t0 + G;
+    var d = document.getElementById("detail");
+    var h = [];
+    h.push("<h3>行 " + r + " ｜ " + fmtMs(t0) + " – " + fmtMs(t1) + "ms</h3>");
+
+    // ── 空洞行详情 ──
+    var gaps = (D.meta && D.meta.gaps) || [];
+    for (var gi = 0; gi < gaps.length; gi++) {
+      var gap = gaps[gi];
+      if (r >= gap[0] && r <= gap[1]) {
+        h.push('<div class="gap-detail">');
+        h.push('<b>' + esc(gap[4]) + '</b> ｜ ' + fmtMs(gap[2]) + ' – ' + fmtMs(gap[3]) +
+          'ms（' + (gap[1] - gap[0] + 1) + ' 行）');
+        h.push('<br>该区间无 SDK 打点、无 CPU 采样');
+        // 折叠区间的阻塞等待补回，避免折叠后信息丢失
+        var gapWaits = (D.waits || []).filter(function (w) {
+          if (w[3] <= gap[2] || w[2] >= gap[3]) return false;
+          if (pidFilter !== 0 && w[0] !== pidFilter) return false;
+          if (tidFilter !== 0 && !tidSelMatch(w[0], w[1])) return false;
+          return true;
+        });
+        if (gapWaits.length) {
+          h.push('<br>区间内阻塞等待 ' + gapWaits.length + ' 段（wait 芯片不随行渲染）:');
+          gapWaits.slice(0, 12).forEach(function (w) {
+            var wr = waitReason(w[6]);
+            var hint = WAIT_REASON_HINT[wr] || "";
+            var cnt = countSamples(w[0], w[1], w[2], w[3]);
+            h.push('<div class="waitbox">');
+            h.push('<div><b>' + esc(threadName(w[0], w[1])) + '</b>（PID ' + w[0] +
+              '  TID ' + w[1] + '）</div>');
+            h.push('<div class="kv">等待区间 ' + fmtMs(w[2]) + ' → ' + fmtMs(w[3]) +
+              'ms（' + fmtMs(w[3] - w[2]) + 'ms，覆盖本区间）</div>');
+            h.push('<div class="kv">等待原因: ' + esc(wr) +
+              (hint ? ' — ' + esc(hint) : '') + '</div>');
+            h.push('<div class="kv">唤醒者: ' + (w[5] >= 0
+              ? 'PID ' + w[4] + '  TID ' + w[5] + '（' + esc(threadName(w[4], w[5])) + '）'
+              : '（未记录；等待区间由 ETL 线程调度状态推导）') + '</div>');
+            h.push('<div class="kv">等待期间该线程 CPU 采样: <b>' + cnt + '</b> 个' +
+              (cnt === 0 ? '（纯阻塞，CPU 由其他线程消耗）' : '') + '</div>');
+            h.push('</div>');
+          });
+          if (gapWaits.length > 12)
+            h.push('<div class="kv">… 另有 ' + (gapWaits.length - 12) +
+              ' 段（缩小时间粒度或用线程过滤查看）</div>');
+        } else {
+          h.push('<br>该区间无等待事件');
+        }
+        if (gap[4].indexOf("启动加载") >= 0)
+          h.push('<br><span class="kv">进程启动至首个 SDK 打点出现之前的空白窗口。' +
+            'CPU 采样通常在进程创建数 ms 后才开始（ETL 会话初始化 + 符号加载延迟）。</span>');
+        else if (gap[4].indexOf("SDK") >= 0 && gap[4].indexOf("覆盖") >= 0)
+          h.push('<br><span class="kv">SDK 打点开始后出现的覆盖空洞——该行窗口内没有活跃 span，也没有 CPU 采样。</span>');
+        else
+          h.push('<br><span class="kv">该时段内目标进程无 SDK span、无 CPU 采样，仅根据时间轴连续性保留。</span>');
+        h.push('</div>');
+        d.innerHTML = h.join("\n");
+        d.scrollTop = 0;
+        return;
+      }
+    }
+
+    // SDK span 路径（按进程+线程分组，根→叶；默认折叠，点击展开）
+    var groups = {};
+    activeSpansOfRow(r).forEach(function (sp) {
+      var k = pidOfProc(sp.pi) + "/" + sp.tid;
+      (groups[k] || (groups[k] = [])).push(sp);
+    });
+    var anySpan = Object.keys(groups).length > 0;
+    h.push("<h4>SDK span 路径（根→叶）</h4>");
+    if (!anySpan) {
+      h.push('<div class="kv">（该行无活跃 SDK span）</div>');
+    } else {
+      Object.keys(groups).forEach(function (k) {
+        var g = groups[k].slice().sort(function (a, b) { return a.d - b.d || a.b - b.b; });
+        var pid = +k.split("/")[0], tid = +k.split("/")[1];
+        var lbl = threadLabel(pid, tid);
+        var root = g[0];
+        var headTitle = spanTitle(root) + "\n" + fmtMs(root.b) + " → " + fmtMs(root.e) +
+          "ms  深度 " + root.d + (root.tr ? "  (END 缺失, 时长为上界)" : "") +
+          "\n共 " + g.length + " 个 span";
+        h.push('<div class="thr-group">');
+        h.push('<div class="thr-header" title="' + esc(headTitle) + '"' +
+          ' onclick="var e=this.parentElement.querySelector(\'.span-lines\');' +
+          'var a=this.querySelector(\'.arrow\');' +
+          'e.classList.toggle(\'open\');a.classList.toggle(\'open\')">');
+        h.push('<span class="arrow">▶</span>');
+        h.push('<span class="thr-name">' + esc(lbl) + '</span>');
+        h.push('<span class="thr-stats">' + g.length + ' span' +
+          (root.tr ? '  *' : '') + '</span>');
+        h.push('<span class="thr-key">' + esc(spanTitle(root)) + '</span>');
+        h.push('</div>');
+        h.push('<div class="span-lines">');
+        g.forEach(function (sp) {
+          var c = catAt(sp.ci);
+          h.push('<div class="stackline" style="padding-left:' + (sp.d * 14) +
+            'px;border-left:3px solid ' + catColor(sp.ci) + '">' +
+            esc(nameAt(sp.ni)) + (sp.tr ? " <i>*</i>" : "") +
+            (c ? ' <span class="kv">[' + esc(c) + ']</span>' : '') +
+            ' <span class="kv">' + fmtMs(sp.b) + "→" + fmtMs(sp.e) + "ms (" +
+            fmtMs(sp.e - sp.b) + "ms)</span></div>");
+        });
+        h.push('</div></div>');
+      });
+    }
+
+    // 线程阻塞等待（ETL 线程调度状态推导）: 有活跃 span 的线程优先高亮
+    var waitsRow = (rowWaits[r] || []).filter(function (w) {
+      if (pidFilter !== 0 && w[0] !== pidFilter) return false;
+      if (tidFilter !== 0 && !tidSelMatch(w[0], w[1])) return false;
+      return true;
+    });
+    var spanWaits = [], otherWaits = [];
+    waitsRow.forEach(function (w) {
+      (groups[w[0] + "/" + w[1]] ? spanWaits : otherWaits).push(w);
+    });
+    if (spanWaits.length) {
+      h.push('<h4 style="color:#c62828">⏸ 埋点线程阻塞等待（该 span 所在线程无 CPU 消耗）</h4>');
+      spanWaits.forEach(function (w) {
+        var wr = waitReason(w[6]);
+        var hint = WAIT_REASON_HINT[wr] || "";
+        var cnt = countSamples(w[0], w[1], w[2], w[3]);
+        h.push('<div class="waitbox">');
+        h.push('<div><b>' + esc(threadName(w[0], w[1])) + '</b>（PID ' + w[0] +
+          '  TID ' + w[1] + '）</div>');
+        h.push('<div class="kv">等待区间 ' + fmtMs(w[2]) + ' → ' + fmtMs(w[3]) +
+          'ms（' + fmtMs(w[3] - w[2]) + 'ms，覆盖本行）</div>');
+        h.push('<div class="kv">等待原因: ' + esc(wr) + (hint ? ' — ' + esc(hint) : '') + '</div>');
+        h.push('<div class="kv">唤醒者: ' + (w[5] >= 0
+          ? 'PID ' + w[4] + '  TID ' + w[5] + '（' + esc(threadName(w[4], w[5])) + '）'
+          : '（未记录；等待区间由 ETL 线程调度状态推导）') + '</div>');
+        h.push('<div class="kv">等待期间该线程 CPU 采样: <b>' + cnt + '</b> 个' +
+          (cnt === 0 ? '（纯阻塞，CPU 由其他线程消耗）' : '') + '</div>');
+        h.push('</div>');
+      });
+    }
+    if (otherWaits.length) {
+      h.push('<h4>其他线程等待（' + otherWaits.length + '）</h4>');
+      otherWaits.slice(0, 8).forEach(function (w) {
+        h.push('<div class="kv">' + esc(threadName(w[0], w[1])) + '  ' +
+          fmtMs(w[2]) + '→' + fmtMs(w[3]) + 'ms（' + fmtMs(w[3] - w[2]) + 'ms）  ' +
+          esc(waitReason(w[6])) + '  ← 唤醒者 ' + (w[5] >= 0 ? w[4] + ":" + w[5] : '未记录') + '</div>');
+      });
+      if (otherWaits.length > 8)
+        h.push('<div class="kv">… 另有 ' + (otherWaits.length - 8) + ' 段（缩小时间粒度或用线程过滤查看）</div>');
+    }
+
+    // CPU 采样完整栈（按线程折叠；展开线程即展开全部样本与栈帧）
+    var samples = samplesInRange(t0, t1);
+    h.push("<h4>CPU 采样 (" + samples.length + ")</h4>");
+    if (!samples.length) h.push('<div class="kv">（该行无采样）</div>');
+    else {
+      var cpuSpanThr = {};
+      activeSpansOfRow(r).forEach(function (sp) {
+        var k = pidOfProc(sp.pi) + ":" + sp.tid;
+        cpuSpanThr[k] = threadLabel(pidOfProc(sp.pi), sp.tid);
+      });
+      var cpuGroups = {};
+      samples.forEach(function (sm) {
+        var k = sm[1] + ":" + sm[2];
+        (cpuGroups[k] || (cpuGroups[k] = [])).push(sm);
+      });
+      // span 所在线程前置高亮，其次按采样数降序
+      var cpuKeys = Object.keys(cpuGroups).sort(function (a, b) {
+        return (cpuSpanThr[b] ? 1 : 0) - (cpuSpanThr[a] ? 1 : 0) ||
+          cpuGroups[b].length - cpuGroups[a].length;
+      });
+      cpuKeys.forEach(function (k) {
+        var g = cpuGroups[k].slice().sort(function (a, b) { return a[0] - b[0]; });
+        var pp = k.split(":");
+        var pid = +pp[0], tid = +pp[1];
+        var lbl = cpuSpanThr[k] || threadLabel(pid, tid);
+        // 组内最常见关键帧（多数样本的根/叶）与帧数范围
+        var leafCnt = {}, topCnt = {};
+        var minFrames = Infinity, maxFrames = 0;
+        g.forEach(function (sm) {
+          var kf = stackKeyFrames(sm[4] || []);
+          leafCnt[kf.leaf] = (leafCnt[kf.leaf] || 0) + 1;
+          topCnt[kf.top] = (topCnt[kf.top] || 0) + 1;
+          var nf = (sm[4] || []).length;
+          if (nf < minFrames) minFrames = nf;
+          if (nf > maxFrames) maxFrames = nf;
+        });
+        function mostOf(cnt) {
+          var best = "", n = -1;
+          Object.keys(cnt).forEach(function (x) { if (cnt[x] > n) { n = cnt[x]; best = x; } });
+          return best;
+        }
+        var keyTop = mostOf(topCnt), keyLeaf = mostOf(leafCnt);
+        var frameInfo = minFrames === maxFrames
+          ? maxFrames + " 帧"
+          : minFrames + "–" + maxFrames + " 帧";
+        var groupTitle = keyTop + "\n⇠ " + keyLeaf + "\n共 " + g.length + " 次采样，每次栈 " + frameInfo;
+
+        h.push('<div class="thr-group' + (cpuSpanThr[k] ? " span-first" : "") + '">');
+        h.push('<div class="thr-header" title="' + esc(groupTitle) + '"' +
+          ' onclick="var e=this.parentElement.querySelector(\'.cpu-samples\');' +
+          'var a=this.querySelector(\'.arrow\');' +
+          'e.classList.toggle(\'open\');a.classList.toggle(\'open\')">');
+        h.push('<span class="arrow">▶</span>');
+        h.push('<span class="thr-name">' + esc(lbl) + '</span>');
+        h.push('<span class="thr-stats">×' + g.length + ' 采样</span>');
+        h.push('<span class="thr-key">' +
+          esc(keyTop) + (keyLeaf && keyLeaf !== keyTop ? ' ⇠ ' + esc(keyLeaf) : '') + '</span>');
+        h.push('</div>');
+        h.push('<div class="cpu-samples">');
+        g.forEach(function (sm, si) {
+          h.push('<div class="cpu-sample-line">#' + (si + 1) + "  pid " + sm[1] +
+            "  " + esc(threadName(sm[1], sm[2])) + "  cpu " + sm[3] + "  @" +
+            fmtMs(sm[0]) + "ms</div>");
+          var st = sm[4] || [];
+          if (!st.length) {
+            h.push('<div class="stackline fr c3">(无栈帧)</div>');
+          } else {
+            h.push('<div class="cpu-sample-stack">');
+            for (var j = st.length - 1; j >= 0; j--) {       // 存储为叶→根，反向显示
+              var s = symAt(st[j]);
+              h.push('<div class="stackline fr c' + s[0] + '">' + esc(s[1]) + "</div>");
+            }
+            h.push('</div>');
+          }
+        });
+        h.push('</div></div>');
+      });
+    }
+    d.innerHTML = h.join("\n");
+    d.scrollTop = 0;
+  }
+
+  // ── 顶部概览时间线（minimap：每进程一条泳道，按 SDK category 着色，底部红条为埋点线程阻塞等待） ──
+  var OV = null;
+
+  function OverviewTimeline() {
+    var GUT = 72, AXIS_H = 16, LABEL_H = 30, LANE_H = 34, LANE_GAP = 6, PAD_R = 24;
+    var host = document.getElementById("overview");
+    var cvs = document.getElementById("ovCanvas");
+    var ovl = document.getElementById("ovOverlay");
+    var tip = document.getElementById("ovTip");
+    var ctxS = cvs.getContext("2d"), ctxO = ovl.getContext("2d");
+    var W = 0, H = 0, dpr = 1;
+    var lanes = [];       // {pid, name, y}
+    var blocks = [];      // {x0,x1,y0,y1,b,e,nm,cat,color,tid,pid,depth,ci,laneIdx,wait}
+    var hoverX = -1, hoverY = -1, hoverMs = 0;
+    var curRow = -1;
+
+    function mx(t) {
+      return GUT + (t - startMs) / (endMs - startMs) * (W - GUT - PAD_R);
+    }
+
+    // ── 数据推导（泳道 / 色块） ──
+    function build() {
+      var lanePids = {};
+      D.processes.forEach(function (p) {
+        if (!(p.spans || []).length) return;
+        lanePids[p.pid] = lanes.length;
+        lanes.push({ pid: p.pid, name: p.name || p.type_label || ("PID " + p.pid), y: 0 });
+      });
+      if (!lanes.length) return;
+
+      var spanThreads = {};
+      D.processes.forEach(function (p) {
+        if (!(p.spans || []).length) return;
+        var li = lanePids[p.pid];
+        (p.spans || []).forEach(function (sp) {
+          spanThreads[p.pid + "/" + sp[0]] = 1;
+          var b = sp[2], e = sp[3];
+          if (e < startMs || b > endMs) return;
+          if (b < startMs) b = startMs;
+          if (e < b) e = b;
+          blocks.push({
+            b: b, e: e, nm: nameAt(sp[1]), cat: catAt(sp[6]), color: catColor(sp[6]),
+            tid: sp[0], pid: p.pid, depth: sp[4], ci: sp[6] || 0, laneIdx: li,
+            tr: sp[5] ? 1 : 0, wait: false, x0: 0, x1: 0, y0: 0, y1: 0
+          });
+        });
+      });
+
+      // 埋点线程的阻塞等待（红色底条）：与行级红底同源（D.waits），区间裁剪到显示窗内
+      (D.waits || []).forEach(function (w) {
+        var li = lanePids[w[0]];
+        if (li === undefined || !spanThreads[w[0] + "/" + w[1]]) return;
+        var b = Math.max(w[2], startMs), e = Math.min(w[3], endMs);
+        if (e <= b) return;
+        blocks.push({
+          b: b, e: e, nm: waitReason(w[6]), cat: "阻塞等待", color: "#e53935",
+          tid: w[1], pid: w[0], depth: -1, ci: -1, laneIdx: li,
+          tr: 0, wait: true, x0: 0, x1: 0, y0: 0, y1: 0
+        });
+      });
+
+      H = AXIS_H + LABEL_H + lanes.length * (LANE_H + LANE_GAP) + 4;
+      host.style.height = H + "px";
+      host.style.display = "block";
+      lanes.forEach(function (l, i) { l.y = AXIS_H + LABEL_H + i * (LANE_H + LANE_GAP); });
+    }
+
+    // ── 布局（canvas 尺寸 / 块坐标） ──
+    function layout() {
+      W = Math.max(240, host.getBoundingClientRect().width);
+      dpr = window.devicePixelRatio || 1;
+      [cvs, ovl].forEach(function (c) {
+        c.width = Math.round(W * dpr);
+        c.height = Math.round(H * dpr);
+      });
+      blocks.forEach(function (b) {
+        var l = lanes[b.laneIdx];
+        b.x0 = mx(b.b);
+        b.x1 = Math.max(b.x0 + 2, mx(b.e));
+        if (b.wait) {
+          b.y0 = l.y + LANE_H - 7; b.y1 = l.y + LANE_H - 2;
+        } else if (b.depth <= 0) {
+          b.y0 = l.y + 2; b.y1 = l.y + 15;
+        } else {
+          var inset = Math.min(b.depth, 3);
+          b.y0 = l.y + 2 + inset * 3;
+          b.y1 = l.y + 15 + inset * 2;
+          if (b.y1 > l.y + LANE_H - 10) b.y1 = l.y + LANE_H - 10;
+          if (b.y1 <= b.y0) b.y0 = Math.max(l.y + 1, b.y1 - 4);
+        }
+      });
+    }
+
+    // ── 静态层：刻度 / 泳道 / 色块 ──
+    function drawStatic() {
+      var ctx = ctxS;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      ctx.textBaseline = "alphabetic";
+
+      // 泳道底色 + 左侧进程标签
+      lanes.forEach(function (l) {
+        ctx.fillStyle = "#fafbfc";
+        ctx.fillRect(GUT, l.y, W - GUT - PAD_R, LANE_H);
+        ctx.strokeStyle = "#eceff1";
+        ctx.strokeRect(GUT + 0.5, l.y + 0.5, W - GUT - PAD_R - 1, LANE_H - 1);
+        ctx.fillStyle = "#78909c";
+        ctx.font = "11px Consolas, monospace";
+        ctx.textAlign = "right";
+        // 左侧标签区只有 72px：进程名过长时截断，完整名称见悬停提示与进程下拉框
+        var label = l.name.length > 8 ? l.name.slice(0, 7) + "…" : l.name;
+        ctx.fillText(label, GUT - 6, l.y + LANE_H / 2 + 4);
+      });
+
+      // 色块：先画 span（深色小块覆在浅色根块之上），再画红色等待条
+      blocks.forEach(function (b) {
+        var c = lanes[b.laneIdx];
+        if (b.wait) return;
+        ctx.fillStyle = b.color;
+        ctx.globalAlpha = b.depth <= 0 ? 0.55 : 0.9;
+        ctx.fillRect(b.x0, b.y0, Math.max(1, b.x1 - b.x0), b.y1 - b.y0);
+        ctx.globalAlpha = 1;
+        if (!b.tr) {
+          ctx.strokeStyle = "rgba(0,0,0,0.22)";
+          ctx.strokeRect(b.x0 + 0.5, b.y0 + 0.5, Math.max(1, b.x1 - b.x0) - 1, b.y1 - b.y0 - 1);
+        }
+        if (b.tr) {
+          ctx.setLineDash([3, 2]);
+          ctx.strokeStyle = "rgba(0,0,0,0.45)";
+          ctx.strokeRect(b.x0 + 0.5, b.y0 + 0.5, Math.max(2, b.x1 - b.x0) - 1, b.y1 - b.y0 - 1);
+          ctx.setLineDash([]);
+        }
+      });
+      blocks.forEach(function (b) {
+        if (!b.wait) return;
+        ctx.fillStyle = "#e53935";
+        ctx.fillRect(b.x0, b.y0, Math.max(2, b.x1 - b.x0), b.y1 - b.y0);
+      });
+
+      // 顶部横轴刻度 + 总时长
+      ctx.fillStyle = "#90a4ae";
+      ctx.font = "10px Consolas, monospace";
+      var total = "共 " + fmtMs(endMs - startMs) + "ms";
+      ctx.textAlign = "right";
+      ctx.fillText(total, W - PAD_R, 11);
+      var totalX0 = W - PAD_R - ctx.measureText(total).width - 6;
+      ctx.textAlign = "left";
+      ctx.strokeStyle = "#cfd8dc";
+      ctx.beginPath();
+      ctx.moveTo(GUT, AXIS_H - 0.5);
+      ctx.lineTo(W - PAD_R, AXIS_H - 0.5);
+      ctx.stroke();
+      for (var t = Math.ceil(startMs / tickMs) * tickMs; t <= endMs + 1e-9; t += tickMs) {
+        var x = mx(t);
+        ctx.strokeStyle = "#b0bec5";
+        ctx.beginPath();
+        ctx.moveTo(x + 0.5, AXIS_H - 5);
+        ctx.lineTo(x + 0.5, AXIS_H - 1);
+        ctx.stroke();
+        var s = fmtMs(t);
+        if (x + ctx.measureText(s).width + 4 < totalX0) {
+          ctx.fillStyle = "#90a4ae";
+          ctx.fillText(s, x + 2, 10);
+        }
+      }
+    }
+
+    // ── 覆盖层：选中行高亮带 + 悬停准线 / 命中块描边 ──
+    function drawOverlay() {
+      var ctx = ctxO;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      if (curRow >= 0) {
+        var t0 = startMs + curRow * G, x0 = mx(t0), x1 = Math.max(x0 + 2, mx(Math.min(t0 + G, endMs)));
+        ctx.fillStyle = "rgba(21,101,192,0.12)";
+        ctx.fillRect(x0, AXIS_H, x1 - x0, H - AXIS_H);
+        ctx.strokeStyle = "rgba(21,101,192,0.7)";
+        ctx.beginPath();
+        ctx.moveTo(x0 + 0.5, AXIS_H); ctx.lineTo(x0 + 0.5, H);
+        ctx.moveTo(x1 - 0.5, AXIS_H); ctx.lineTo(x1 - 0.5, H);
+        ctx.stroke();
+      }
+      if (hoverX >= GUT) {
+        ctx.strokeStyle = "#37474f";
+        ctx.beginPath();
+        ctx.moveTo(hoverX + 0.5, AXIS_H);
+        ctx.lineTo(hoverX + 0.5, H);
+        ctx.stroke();
+        var s = fmtMs(hoverMs) + "ms";
+        ctx.font = "10.5px Consolas, monospace";
+        var tw = ctx.measureText(s).width + 8;
+        var tx = Math.min(hoverX + 4, W - PAD_R - tw);
+        ctx.fillStyle = "rgba(38,50,56,0.85)";
+        ctx.fillRect(tx, 2, tw, 13);
+        ctx.fillStyle = "#fff";
+        ctx.textAlign = "left";
+        ctx.fillText(s, tx + 4, 12);
+        // 悬停命中的色块描边
+        blocks.forEach(function (b) {
+          if (hoverX >= b.x0 && hoverX <= b.x1 && hoverY >= b.y0 - 1 && hoverY <= b.y1 + 1) {
+            ctx.strokeStyle = "#1565c0";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(b.x0 - 1, b.y0 - 1, b.x1 - b.x0 + 2, b.y1 - b.y0 + 2);
+            ctx.lineWidth = 1;
+          }
+        });
+      }
+    }
+
+    // ── tooltip ──
+    function showTip(e) {
+      if (hoverX < GUT) { tip.style.display = "none"; return; }
+      var h = [];
+      h.push('<div class="tt">@ ' + fmtMs(hoverMs) + "ms</div>");
+      lanes.forEach(function (l, li) {
+        var hits = blocks.filter(function (b) {
+          return b.laneIdx === li && hoverX >= b.x0 && hoverX <= b.x1;
+        });
+        h.push('<div class="tlane">— ' + esc(l.name) + " · PID " + l.pid + " —</div>");
+        if (!hits.length) {
+          h.push('<div class="tspan" style="color:#bdbdbd">（该时刻无类别色块命中）</div>');
+          return;
+        }
+        hits.sort(function (a, b) {
+          return (a.wait ? 1 : 0) - (b.wait ? 1 : 0) || a.depth - b.depth || a.b - b.b;
+        });
+        hits.forEach(function (b) {
+          var title = b.wait ? ("阻塞等待  " + b.nm) : ("[" + b.cat + "]  " + b.nm);
+          h.push('<div class="tspan">' +
+            '<span style="color:' + b.color + '">■</span> <b>' +
+            esc(title) + "</b>" +
+            (b.tr ? ' <span style="color:#c62828">◌ 无 END，时长为上界</span>' : "") + "<br>" +
+            '<span style="color:#78909c">&nbsp;&nbsp;' + fmtMs(b.b) + " → " + fmtMs(b.e) +
+            "ms（" + fmtMs(b.e - b.b) + "ms）  " + b.pid + ":" + b.tid +
+            (b.wait ? "" : "  深度 " + b.depth) + "</span></div>");
+        });
+      });
+      tip.innerHTML = h.join("");
+      tip.style.display = "block";
+      var tw = tip.offsetWidth, th = tip.offsetHeight;
+      var x = e.clientX + 14, y = e.clientY + 16;
+      if (x + tw > window.innerWidth - 8) x = e.clientX - tw - 14;
+      if (y + th > window.innerHeight - 8) y = e.clientY - th - 12;
+      tip.style.left = x + "px";
+      tip.style.top = y + "px";
+    }
+
+    // ── 交互 ──
+    host.addEventListener("mousemove", function (e) {
+      var r = host.getBoundingClientRect();
+      hoverX = e.clientX - r.left;
+      hoverY = e.clientY - r.top;
+      hoverMs = startMs + (hoverX - GUT) / (W - GUT - PAD_R) * (endMs - startMs);
+      drawOverlay();
+      showTip(e);
+    });
+    host.addEventListener("mouseleave", function () {
+      hoverX = -1;
+      tip.style.display = "none";
+      drawOverlay();
+    });
+    host.addEventListener("click", function (e) {
+      var r = host.getBoundingClientRect();
+      var x = e.clientX - r.left;
+      if (x < GUT || x > W - PAD_R) return;
+      var t = startMs + (x - GUT) / (W - GUT - PAD_R) * (endMs - startMs);
+      var row = Math.max(0, Math.min(rowCount - 1, Math.floor((t - startMs) / G)));
+      selectRow(row, true);
+    });
+    var rszT = 0;
+    window.addEventListener("resize", function () {
+      clearTimeout(rszT);
+      rszT = setTimeout(function () { layout(); drawStatic(); drawOverlay(); }, 120);
+    });
+
+    build();
+    if (!lanes.length) return null;
+    layout();
+    drawStatic();
+    drawOverlay();
+    window.__overview = { lanes: lanes, blocks: blocks };
+    return {
+      syncRow: function (r) { curRow = r; drawOverlay(); }
+    };
+  }
+
+  // ── 初始化 ──
+  function init(data) {
+    D = data;
+    var m = D.meta;
+    G = Math.max(m.row_ms || 1, 0.0001);
+    startMs = m.start_ms;
+    endMs = m.end_ms;
+    D.processes = D.processes || [];
+    D.processes.forEach(function (p) {
+      p.spans = (p.spans || []).slice().sort(function (a, b) { return a[2] - b[2]; });
+    });
+    renderMetaBar();
+    buildIndex();
+    buildDisplayMap();
+    updateSpacer();
+    buildControls();
+    var scroll = document.getElementById("scroll");
+    scroll.addEventListener("scroll", function () {
+      requestAnimationFrame(renderViewport);
+    });
+    document.getElementById("viewport").addEventListener("click", function (e) {
+      var row = e.target.closest ? e.target.closest(".row") : null;
+      if (!row) return;
+      if (row.classList.contains("row-gap")) {
+        var fromRow = +row.dataset.gapFrom;
+        selectRow(fromRow, false);
+        return;
+      }
+      if (row.dataset.r !== undefined) selectRow(+row.dataset.r, false);
+    });
+    // ↑/↓ 与 ←/→ 切换选中的 ms 行（未选中时从当前可视首行开始），处理空洞折叠
+    document.addEventListener("keydown", function (e) {
+      var tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      var dir = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (!dir) return;
+      e.preventDefault();
+      var curDisplayIdx;
+      if (selectedRow >= 0) curDisplayIdx = logicalToDisplay(selectedRow);
+      else curDisplayIdx = Math.round(scroll.scrollTop / ROW_H);
+      if (curDisplayIdx < 0) curDisplayIdx = 0;
+      var nextDisplayIdx = curDisplayIdx + dir;
+      if (nextDisplayIdx < 0) nextDisplayIdx = 0;
+      if (nextDisplayIdx >= effectiveRowCount) nextDisplayIdx = effectiveRowCount - 1;
+      var dr = displayRows ? displayRows[nextDisplayIdx] : { type: "data", row: nextDisplayIdx };
+      var targetRow;
+      if (dr.type === "gap") {
+        if (dir > 0) targetRow = dr.gap[1] + 1;
+        else targetRow = dr.gap[0] - 1;
+        if (targetRow < 0) targetRow = 0;
+        if (targetRow >= rowCount) targetRow = rowCount - 1;
+      } else {
+        targetRow = dr.row;
+      }
+      selectRow(targetRow, true);
+    });
+    renderViewport();
+    window.__timeline = {
+      data: D,
+      rowCount: function () { return rowCount; },
+      rowMs: function () { return G; },
+      displayRowCount: function () { return effectiveRowCount; }
+    };
+    try { OV = new OverviewTimeline(); }
+    catch (e) {
+      if (window.console && console.error) console.error("概览初始化失败", e);
+    }
+  }
+
+  load(init);
+})();
+</script>
+</body>
+</html>

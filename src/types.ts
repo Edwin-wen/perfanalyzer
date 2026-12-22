@@ -121,6 +121,17 @@ export interface ImportResult {
   summary: TraceSummary;
 }
 
+/** 后端由 SDK 打点 + 性能数据（ETL 采样/符号化栈/线程状态）生成的内嵌式时间线页面。 */
+export interface TimelineView {
+  /** 已填充数据、可独立打开或嵌入 iframe 的完整单文件 HTML。 */
+  html: string;
+  spanCount: number;
+  sampleCount: number;
+  waitCount: number;
+  /** 符号表中唯一帧的数量。 */
+  symbolCount: number;
+}
+
 export interface HistoryItem {
   dbPath: string;
   fileName: string;

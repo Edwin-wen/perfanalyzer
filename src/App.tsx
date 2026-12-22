@@ -13,15 +13,11 @@ import { load as loadStore } from '@tauri-apps/plugin-store';
 import type { ModelMessage } from 'ai';
 import { api, errText } from './api';
 import {
-  buildAnchorPrompt,
-  buildGlobalCheckupPrompt,
-  buildSpanPrompt,
   buildSystemPrompt,
   isConfigComplete,
   streamChatTurn,
 } from './ai';
 import type {
-  AnomalyAnchor,
   ChatTurn,
   DeviceInfo,
   HistoryItem,
@@ -31,7 +27,6 @@ import type {
   LlmSelection,
   MainTrace,
   ReportPreview,
-  SpanStat,
   ToastItem,
   ToastKind,
   ToolCapsuleData,
@@ -787,28 +782,6 @@ export default function App() {
     abortRef.current?.abort();
   }, []);
 
-  /* ---------------- quick prompts ---------------- */
-  const handleDiagnoseAnchor = useCallback(
-    (anchor: AnomalyAnchor) => {
-      if (!mainTraceRef.current) return;
-      void sendMessage(buildAnchorPrompt(anchor));
-    },
-    [sendMessage],
-  );
-
-  const handleGlobalCheckup = useCallback(() => {
-    if (!mainTraceRef.current) return;
-    void sendMessage(buildGlobalCheckupPrompt());
-  }, [sendMessage]);
-
-  const handleInspectSpan = useCallback(
-    (span: SpanStat) => {
-      if (!mainTraceRef.current) return;
-      void sendMessage(buildSpanPrompt(span));
-    },
-    [sendMessage],
-  );
-
   /* ---------------- report export / open ---------------- */
   const handleExportTurn = useCallback(async (turnId: string) => {
     if (streamingRef.current) {
@@ -1067,10 +1040,7 @@ export default function App() {
             compareFileLabel={compareFileLabel}
             reportPreview={reportPreview}
             onCloseReport={() => setReportPreview(null)}
-            onDiagnoseAnchor={handleDiagnoseAnchor}
-            onInspectSpan={handleInspectSpan}
-            onGlobalCheckup={handleGlobalCheckup}
-            aiBusy={streaming}
+            notify={notify}
           />
         </main>
 

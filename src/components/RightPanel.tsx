@@ -227,7 +227,7 @@ export default function RightPanel({
             <div className="text-xs text-slate-400">还没有对话</div>
             <p className="max-w-[260px] text-[11px] leading-relaxed text-slate-500">
               {traceReady
-                ? '在中间栏点击「让 AI 做全局体检」或某个锚点的「让 AI 诊断此卡顿」，也可以直接在下方输入问题。AI 会自动调用窗口分析、Span 下钻等工具。'
+                ? '在下方直接输入问题即可开始诊断。AI 会结合当前 Trace 摘要，自动调用窗口分析、Span 下钻、指标关联等工具。'
                 : '先在左侧导入 Trace、生成示例数据，或在历史中选择一条 Trace。'}
             </p>
           </div>
