@@ -971,31 +971,6 @@ export default function LeftPanel(props: LeftPanelProps) {
                   </div>
                 ) : null}
               </div>
-              <div className="rounded border border-slate-800 bg-slate-900/40 px-2 py-1.5">
-                <label
-                  className="mb-1 block text-[11px] text-slate-400"
-                  htmlFor="process-name-filter"
-                >
-                  进程名正则过滤（可多个）
-                </label>
-                <textarea
-                  id="process-name-filter"
-                  value={processFilterText}
-                  onChange={(e) => setProcessFilterText(e.target.value)}
-                  rows={2}
-                  placeholder={'例如：^et\\.exe$;^wps'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
-                />
-                <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
-                  每行或用 ; 分隔，匹配任一正则的进程会被保留（按进程名匹配，不区分大小写）。例如
-                  <code className="mx-1 rounded bg-slate-800 px-1 font-mono">^et\.exe$</code>
-                  与
-                  <code className="mx-1 rounded bg-slate-800 px-1 font-mono">^wps</code>
-                  可只保留 et.exe 和 wps 开头的进程；导入解析时生效，填写后忽略上方单选进程。
-                </p>
-              </div>
             </>
           )}
         </div>
@@ -1351,6 +1326,33 @@ export default function LeftPanel(props: LeftPanelProps) {
                 .trace 目录
               </button>
             ) : null}
+          </div>
+
+          <div className="rounded border border-slate-800 bg-slate-900/40 px-2 py-1.5">
+            <label
+              className="mb-1 block text-[11px] text-slate-400"
+              htmlFor="process-name-filter"
+            >
+              进程名正则过滤（可多个）
+            </label>
+            <textarea
+              id="process-name-filter"
+              value={processFilterText}
+              onChange={(e) => setProcessFilterText(e.target.value)}
+              rows={2}
+              placeholder={'例如：^et\\.exe$;^wps\\.exe$;^wpscloudsvr\\.exe$'}
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full rounded border border-slate-700/80 bg-slate-900/70 px-2 py-1.5 font-mono text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500/70"
+            />
+            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+              每行或用 ; 分隔，匹配任一正则的进程会被保留（按进程名匹配，不区分大小写）。导入解析时生效，填写后忽略上方「目标进程」中单选的具体进程。例如
+              <code className="mx-1 rounded bg-slate-800 px-1 font-mono">^et\.exe$</code>
+              与
+              <code className="mx-1 rounded bg-slate-800 px-1 font-mono">^wps</code>
+              可只保留 et.exe 和 wps 开头的进程；若只想匹配指定程序，可写成
+              <code className="mx-1 rounded bg-slate-800 px-1 font-mono">^wps(?:cloudsvr)?\.exe$</code>。
+            </p>
           </div>
 
           {isMacos ? (

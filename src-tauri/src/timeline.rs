@@ -54,6 +54,10 @@ struct ProcessOut {
     pid: u32,
     name: String,
     threads: BTreeMap<u32, String>,
+    /// 概览泳道（主线程视图）使用的线程 ID：优先取 SDK Span 最集中的线程，
+    /// 没有 Span 时退回解析器标记的主线程。
+    main_tid: Option<u32>,
+    span_counts: BTreeMap<u32, usize>,
     spans: Vec<Value>,
 }
 
@@ -120,6 +124,8 @@ impl Tables {
             pid,
             name: format!("pid-{pid}"),
             threads: BTreeMap::new(),
+            main_tid: None,
+            span_counts: BTreeMap::new(),
             spans: Vec::new(),
         })
     }
@@ -260,7 +266,7 @@ fn parse_meta(conn: &Connection) -> Result<HashMap<String, String>> {
 
 fn load_threads(conn: &Connection, tables: &mut Tables) -> Result<()> {
     let mut stmt = conn.prepare(
-        "SELECT pid, tid, process_name, thread_name FROM threads ORDER BY pid, tid",
+        "SELECT pid, tid, process_name, thread_name, is_main FROM threads ORDER BY pid, tid",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -268,6 +274,7 @@ fn load_threads(conn: &Connection, tables: &mut Tables) -> Result<()> {
         let tid: i32 = row.get(1)?;
         let process_name: Option<String> = row.get(2).ok().flatten();
         let thread_name: Option<String> = row.get(3).ok().flatten();
+        let is_main: Option<bool> = row.get(4).ok().flatten();
         let pid = pid.max(0) as u32;
         let tid = tid.max(0) as u32;
         let proc_name = process_name
@@ -278,6 +285,9 @@ fn load_threads(conn: &Connection, tables: &mut Tables) -> Result<()> {
             .unwrap_or_else(|| format!("pid-{pid}"));
         let p = tables.ensure_process(pid);
         p.name = proc_name.clone();
+        if is_main == Some(true) && tid != 0 {
+            p.main_tid = Some(tid);
+        }
         if tid != 0 {
             // ETL 解析器生成的线程名是 `进程名!TID`，展示时仅保留进程名；其它平台给出的
             // 自定义线程名（如 MainThread / Worker）优先保留。
@@ -383,10 +393,35 @@ fn load_spans(
         *max_end = max_end.max(s.start_ms + s.duration_ms);
         tables.ensure_thread(pid, s.tid, None);
         let p = tables.ensure_process(pid);
+        *p.span_counts.entry(s.tid).or_insert(0) += 1;
         // [tid, nameIdx, beginMs, endMs, depth, truncated, categoryIdx]
         p.spans.push(json!([s.tid, ni, begin, end, depth, 0, ci]));
     }
     Ok(())
+}
+
+/// 为每个进程确定概览泳道展示的主线程。
+///
+/// SDK Span 是判断业务主线程最可靠的信号：例如 et.exe 的主线程 ID 往往不等于
+/// 进程 PID，解析器的通用兜底（PresentFrame / tid==pid / 最小 tid）可能落在
+/// 只有少量采样的启动线程上。因此有 Span 时选 Span 数最多的线程（并列取较小 tid），
+/// 没有 Span 的进程（如 wps.exe / wpscloudsvr.exe）再退回解析器标记的主线程。
+fn choose_main_threads(tables: &mut Tables) {
+    for p in tables.processes.values_mut() {
+        if let Some((&tid, _)) = p
+            .span_counts
+            .iter()
+            .max_by_key(|(&tid, &count)| (count, std::cmp::Reverse(tid)))
+        {
+            p.main_tid = Some(tid);
+        } else if p.main_tid.is_none() {
+            p.main_tid = if p.threads.contains_key(&p.pid) {
+                Some(p.pid)
+            } else {
+                p.threads.keys().next().copied()
+            };
+        }
+    }
 }
 
 fn load_callstacks(conn: &Connection) -> Result<HashMap<i64, Vec<(String, String)>>> {
@@ -630,6 +665,7 @@ fn build_timeline_json(conn: &Connection) -> Result<(String, TimelineStats)> {
     let mut min_start = 0.0f64;
     let mut max_end = if duration_ms.is_finite() { duration_ms.max(1.0) } else { 1.0 };
     load_spans(conn, &mut tables, &mut min_start, &mut max_end).context("读取 spans 表失败")?;
+    choose_main_threads(&mut tables);
     // 导入时显式指定了目标 PID / 进程名过滤：以当时命中的目标进程集合为准，
     // 即使其中某些进程（如 wps.exe / wpscloudsvr.exe）只有 CPU 采样、没有 SDK Span，
     // 也要保留它们的线程、采样与等待区间。
@@ -711,6 +747,7 @@ fn build_timeline_json(conn: &Connection) -> Result<(String, TimelineStats)> {
         processes_json.push(json!({
             "pid": p.pid,
             "name": p.name,
+            "main_tid": p.main_tid,
             "threads": Value::Object(threads),
             "spans": p.spans,
         }));
@@ -882,6 +919,8 @@ mod tests {
         // 每个 span 有 7 个字段：tid, ni, begin, end, depth, truncated, ci
         let first_span = &data["processes"][0]["spans"][0];
         assert_eq!(first_span.as_array().unwrap().len(), 7);
+        // 主线程：Span 最集中的线程（MockApp 主线程 4242 有很多 PresentFrame）
+        assert_eq!(data["processes"][0]["main_tid"], 4242);
         // 嵌套子 span 深度应大于父 span
         let p = &data["processes"][0];
         let names = data["nametab"].as_array().unwrap();
@@ -1023,6 +1062,8 @@ mod tests {
         assert_eq!(scoped_procs[0]["pid"], 100);
         assert_eq!(scoped_procs[1]["pid"], 200);
         assert_eq!(scoped_procs[1]["name"], "other.exe");
+        assert_eq!(scoped_procs[0]["main_tid"], 101);
+        assert_eq!(scoped_procs[1]["main_tid"], 201);
         assert!(scoped_procs[1]["spans"].as_array().unwrap().is_empty());
         assert_eq!(scoped_view.sample_count, 2);
         assert_eq!(scoped_view.wait_count, 2);

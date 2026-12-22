@@ -120,10 +120,11 @@
   <label>跳转 <input type="text" id="jumpInput" placeholder="ms 数字 / span 名 / 符号 / 正则"></label>
   <button id="jumpBtn">跳转</button>
   <span id="legend">
-    <span class="lg" style="background:#e9f7e4"></span>SDK Span
-    <span class="lg" style="background:#fff6d9"></span>仅 CPU 采样
+    <span class="lg" style="background:#e9f7e4"></span>SDK Span（行）
+    <span class="lg" style="background:#fff6d9"></span>仅 CPU 采样（行）
     <span class="lg" style="background:#fafafa" title="该行内目标进程无 span 且无采样"></span>无目标进程数据
-    <span class="lg" style="background:#ffebee; border-color:#e53935" title="该行有 SDK span 的线程处于 ETL 调度等待区间（阻塞/IO/睡眠，无 CPU 消耗），右侧面板可见等待时长与原因"></span>埋点线程阻塞等待
+    <span class="lg" style="background:#fb8c00" title="顶部概览泳道只展示每个进程主线程的情况：按 category 着色的块为主线程 SDK Span，橙色活跃条为主线程 CPU 采样，底部红条为主线程阻塞等待；左侧逐行标注进程名与 PID"></span>概览·主线程 CPU 采样
+    <span class="lg" style="background:#ffebee; border-color:#e53935" title="行级红底：该行有 SDK span 的线程处于 ETL 调度等待区间；概览红条：仅展示每个进程主线程的阻塞等待。右侧面板可见等待时长与原因"></span>埋点线程阻塞等待
   </span>
 </div>
 <div id="overview"><canvas id="ovCanvas"></canvas><canvas id="ovOverlay"></canvas></div>
@@ -936,19 +937,20 @@
     d.scrollTop = 0;
   }
 
-  // ── 顶部概览时间线（minimap：每进程一条泳道，按 SDK category 着色，底部红条为埋点线程阻塞等待） ──
+  // ── 顶部概览时间线（minimap：每个目标进程一条泳道，只展示该进程主线程的 Span / CPU 采样 / 阻塞等待） ──
   var OV = null;
 
   function OverviewTimeline() {
-    var GUT = 72, AXIS_H = 16, LABEL_H = 30, LANE_H = 34, LANE_GAP = 6, PAD_R = 24;
+    // 左侧留出足够宽度分两行绘制「进程名」与「PID」；泳道区依次为 SDK Span、CPU 采样、阻塞等待三个色带
+    var GUT = 168, AXIS_H = 16, LABEL_H = 30, LANE_H = 34, LANE_GAP = 4, PAD_R = 24;
     var host = document.getElementById("overview");
     var cvs = document.getElementById("ovCanvas");
     var ovl = document.getElementById("ovOverlay");
     var tip = document.getElementById("ovTip");
     var ctxS = cvs.getContext("2d"), ctxO = ovl.getContext("2d");
     var W = 0, H = 0, dpr = 1;
-    var lanes = [];       // {pid, name, y}
-    var blocks = [];      // {x0,x1,y0,y1,b,e,nm,cat,color,tid,pid,depth,ci,laneIdx,wait}
+    var lanes = [];       // {pid, name, tid(主线程), y}
+    var blocks = [];      // {kind: span|sample|wait, x0,x1,y0,y1,b,e,nm,cat,color,tid,pid,depth,ci,laneIdx,count}
     var hoverX = -1, hoverY = -1, hoverMs = 0;
     var curRow = -1;
 
@@ -960,40 +962,83 @@
     function build() {
       var lanePids = {};
       D.processes.forEach(function (p) {
-        if (!(p.spans || []).length) return;
+        // 目标进程范围（含正则命中的、只有 CPU 采样没有 SDK Span 的进程）全部画泳道
         lanePids[p.pid] = lanes.length;
-        lanes.push({ pid: p.pid, name: p.name || p.type_label || ("PID " + p.pid), y: 0 });
+        lanes.push({
+          pid: p.pid, name: p.name || p.type_label || ("PID " + p.pid),
+          tid: (p.main_tid == null ? null : p.main_tid), y: 0
+        });
       });
       if (!lanes.length) return;
+      var mainTid = {};
+      lanes.forEach(function (l) { mainTid[l.pid] = l.tid; });
 
-      var spanThreads = {};
+      // 1) SDK Span：只画主线程上的 Span（按 category 着色，子 Span 错层叠在根 Span 上）
       D.processes.forEach(function (p) {
-        if (!(p.spans || []).length) return;
         var li = lanePids[p.pid];
+        if (li === undefined) return;
+        var mt = (p.main_tid == null ? mainTid[p.pid] : p.main_tid);
         (p.spans || []).forEach(function (sp) {
-          spanThreads[p.pid + "/" + sp[0]] = 1;
+          if (mt == null || sp[0] !== mt) return;
           var b = sp[2], e = sp[3];
           if (e < startMs || b > endMs) return;
           if (b < startMs) b = startMs;
           if (e < b) e = b;
           blocks.push({
-            b: b, e: e, nm: nameAt(sp[1]), cat: catAt(sp[6]), color: catColor(sp[6]),
+            kind: "span", b: b, e: e, nm: nameAt(sp[1]), cat: catAt(sp[6]), color: catColor(sp[6]),
             tid: sp[0], pid: p.pid, depth: sp[4], ci: sp[6] || 0, laneIdx: li,
-            tr: sp[5] ? 1 : 0, wait: false, x0: 0, x1: 0, y0: 0, y1: 0
+            tr: sp[5] ? 1 : 0, wait: false, sample: false, count: 0,
+            x0: 0, x1: 0, y0: 0, y1: 0
           });
         });
       });
 
-      // 埋点线程的阻塞等待（红色底条）：与行级红底同源（D.waits），区间裁剪到显示窗内
+      // 2) CPU 采样：只取主线程的采样，把相邻（间隔 ≤ 5ms）的采样合并成一段橙色活跃条
+      var mainSamples = {};
+      (D.samples || []).forEach(function (sm) {
+        var pid = sm[1];
+        if (lanePids[pid] === undefined || mainTid[pid] == null || sm[2] !== mainTid[pid]) return;
+        (mainSamples[pid] || (mainSamples[pid] = [])).push(sm[0]);
+      });
+      var SAMPLE_GAP_MS = 5;
+      Object.keys(mainSamples).forEach(function (pidKey) {
+        var pid = +pidKey, li = lanePids[pid];
+        var arr = mainSamples[pid].slice().sort(function (a, b) { return a - b; });
+        var start = arr[0], prev = arr[0], count = 1;
+        function pushRun() {
+          if (count <= 0) return;
+          var b = Math.max(start, startMs), e = Math.min(prev + 0.5, endMs);
+          if (e < b) return;
+          blocks.push({
+            kind: "sample", b: b, e: e, nm: "CPU 采样", cat: "CPU 采样", color: "#fb8c00",
+            tid: mainTid[pid], pid: pid, depth: 0, ci: -1, laneIdx: li,
+            tr: 0, wait: false, sample: true, count: count,
+            x0: 0, x1: 0, y0: 0, y1: 0
+          });
+        }
+        for (var i = 1; i < arr.length; i++) {
+          if (arr[i] - prev > SAMPLE_GAP_MS) {
+            pushRun();
+            start = arr[i];
+            count = 0;
+          }
+          prev = arr[i];
+          count++;
+        }
+        pushRun();
+      });
+
+      // 3) 主线程阻塞等待（红色底条）：与行级红底同源（D.waits），只画各进程主线程的等待区间
       (D.waits || []).forEach(function (w) {
         var li = lanePids[w[0]];
-        if (li === undefined || !spanThreads[w[0] + "/" + w[1]]) return;
+        if (li === undefined || mainTid[w[0]] == null || w[1] !== mainTid[w[0]]) return;
         var b = Math.max(w[2], startMs), e = Math.min(w[3], endMs);
         if (e <= b) return;
         blocks.push({
-          b: b, e: e, nm: waitReason(w[6]), cat: "阻塞等待", color: "#e53935",
+          kind: "wait", b: b, e: e, nm: waitReason(w[6]), cat: "阻塞等待", color: "#e53935",
           tid: w[1], pid: w[0], depth: -1, ci: -1, laneIdx: li,
-          tr: 0, wait: true, x0: 0, x1: 0, y0: 0, y1: 0
+          tr: 0, wait: true, sample: false, count: 0,
+          x0: 0, x1: 0, y0: 0, y1: 0
         });
       });
 
@@ -1014,17 +1059,22 @@
       blocks.forEach(function (b) {
         var l = lanes[b.laneIdx];
         b.x0 = mx(b.b);
-        b.x1 = Math.max(b.x0 + 2, mx(b.e));
+        // Span / 采样最小 3px 便于在长时间窗口下看到极短的 SDK 打点；真实时刻见悬停提示
+        b.x1 = Math.max(b.x0 + (b.wait ? 2 : 3), mx(b.e));
         if (b.wait) {
+          // 等待：泳道底部红色条
           b.y0 = l.y + LANE_H - 7; b.y1 = l.y + LANE_H - 2;
+        } else if (b.sample) {
+          // 主线程 CPU 采样：中部橙色活跃条（位于 Span 色块与等待条之间）
+          b.y0 = l.y + 20; b.y1 = l.y + 24;
         } else if (b.depth <= 0) {
-          b.y0 = l.y + 2; b.y1 = l.y + 15;
+          b.y0 = l.y + 2; b.y1 = l.y + 13;
         } else {
           var inset = Math.min(b.depth, 3);
-          b.y0 = l.y + 2 + inset * 3;
-          b.y1 = l.y + 15 + inset * 2;
-          if (b.y1 > l.y + LANE_H - 10) b.y1 = l.y + LANE_H - 10;
-          if (b.y1 <= b.y0) b.y0 = Math.max(l.y + 1, b.y1 - 4);
+          b.y0 = l.y + 2 + inset * 2;
+          b.y1 = l.y + 13 + inset;
+          if (b.y1 > l.y + 18) b.y1 = l.y + 18;
+          if (b.y1 <= b.y0) b.y0 = Math.max(l.y + 1, b.y1 - 3);
         }
       });
     }
@@ -1036,24 +1086,30 @@
       ctx.clearRect(0, 0, W, H);
       ctx.textBaseline = "alphabetic";
 
-      // 泳道底色 + 左侧进程标签
+      // 泳道底色 + 左侧两行进程标签：第一行进程名，第二行 PID（保证正则筛选出的每个进程名与 ID 都能看到）
       lanes.forEach(function (l) {
         ctx.fillStyle = "#fafbfc";
         ctx.fillRect(GUT, l.y, W - GUT - PAD_R, LANE_H);
         ctx.strokeStyle = "#eceff1";
         ctx.strokeRect(GUT + 0.5, l.y + 0.5, W - GUT - PAD_R - 1, LANE_H - 1);
-        ctx.fillStyle = "#78909c";
         ctx.font = "11px Consolas, monospace";
         ctx.textAlign = "right";
-        // 左侧标签区只有 72px：进程名过长时截断，完整名称见悬停提示与进程下拉框
-        var label = l.name.length > 8 ? l.name.slice(0, 7) + "…" : l.name;
-        ctx.fillText(label, GUT - 6, l.y + LANE_H / 2 + 4);
+        var maxW = GUT - 14;
+        var label = l.name;
+        if (ctx.measureText(label).width > maxW) {
+          while (label.length > 1 && ctx.measureText(label + "…").width > maxW) label = label.slice(0, -1);
+          label += "…";
+        }
+        ctx.fillStyle = "#37474f";
+        ctx.fillText(label, GUT - 8, l.y + 14);
+        ctx.font = "10px Consolas, monospace";
+        ctx.fillStyle = "#78909c";
+        ctx.fillText("PID " + l.pid, GUT - 8, l.y + 26);
       });
 
-      // 色块：先画 span（深色小块覆在浅色根块之上），再画红色等待条
+      // 色块：先画 span（深色小块覆在浅色根块之上），再画主线程 CPU 采样活跃条与红色等待条
       blocks.forEach(function (b) {
-        var c = lanes[b.laneIdx];
-        if (b.wait) return;
+        if (b.wait || b.sample) return;
         ctx.fillStyle = b.color;
         ctx.globalAlpha = b.depth <= 0 ? 0.55 : 0.9;
         ctx.fillRect(b.x0, b.y0, Math.max(1, b.x1 - b.x0), b.y1 - b.y0);
@@ -1068,6 +1124,13 @@
           ctx.strokeRect(b.x0 + 0.5, b.y0 + 0.5, Math.max(2, b.x1 - b.x0) - 1, b.y1 - b.y0 - 1);
           ctx.setLineDash([]);
         }
+      });
+      blocks.forEach(function (b) {
+        if (!b.sample) return;
+        ctx.fillStyle = "#fb8c00";
+        ctx.globalAlpha = 0.9;
+        ctx.fillRect(b.x0, b.y0, Math.max(2, b.x1 - b.x0), b.y1 - b.y0);
+        ctx.globalAlpha = 1;
       });
       blocks.forEach(function (b) {
         if (!b.wait) return;
@@ -1154,15 +1217,24 @@
         var hits = blocks.filter(function (b) {
           return b.laneIdx === li && hoverX >= b.x0 && hoverX <= b.x1;
         });
-        h.push('<div class="tlane">— ' + esc(l.name) + " · PID " + l.pid + " —</div>");
+        h.push('<div class="tlane">— ' + esc(l.name) + " · PID " + l.pid +
+          (l.tid != null ? " · 主线程 TID " + l.tid : "") + " —</div>");
         if (!hits.length) {
-          h.push('<div class="tspan" style="color:#bdbdbd">（该时刻无类别色块命中）</div>');
+          h.push('<div class="tspan" style="color:#bdbdbd">（该时刻主线程无 Span / CPU 采样 / 等待命中）</div>');
           return;
         }
         hits.sort(function (a, b) {
-          return (a.wait ? 1 : 0) - (b.wait ? 1 : 0) || a.depth - b.depth || a.b - b.b;
+          return (a.wait ? 2 : (a.sample ? 1 : 0)) - (b.wait ? 2 : (b.sample ? 1 : 0)) ||
+            a.depth - b.depth || a.b - b.b;
         });
         hits.forEach(function (b) {
+          if (b.sample) {
+            h.push('<div class="tspan">' +
+              '<span style="color:' + b.color + '">■</span> <b>主线程 CPU 采样 ×' + b.count + '</b><br>' +
+              '<span style="color:#78909c">&nbsp;&nbsp;' + fmtMs(b.b) + " → " + fmtMs(b.e) +
+              "ms（" + fmtMs(b.e - b.b) + "ms）  " + b.pid + ":" + b.tid + "</span></div>");
+            return;
+          }
           var title = b.wait ? ("阻塞等待  " + b.nm) : ("[" + b.cat + "]  " + b.nm);
           h.push('<div class="tspan">' +
             '<span style="color:' + b.color + '">■</span> <b>' +
