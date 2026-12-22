@@ -392,6 +392,38 @@ fn import_trace(
     };
 
     parsed.source_file = request.file_path.clone();
+    // 记录导入时显式指定的目标进程范围（单选 PID 或进程名正则过滤）。
+    // 解析器已按该范围过滤 threads / spans / samples / thread_states；把最终命中的
+    // PID 集合写入 trace_meta，时间线展示时据此保留“只有 CPU 采样、没有 SDK Span”
+    // 的目标进程（例如 wps.exe / wpscloudsvr.exe），而不是只展示有 Span 的进程。
+    let has_name_filter = request
+        .process_name_patterns
+        .iter()
+        .any(|p| !p.trim().is_empty());
+    if request.target_pid.is_some() || has_name_filter {
+        let mut scope_pids: Vec<u32> = parsed
+            .threads
+            .iter()
+            .map(|t| t.pid)
+            .filter(|pid| *pid != 0)
+            .collect();
+        scope_pids.sort_unstable();
+        scope_pids.dedup();
+        parsed.meta.insert(
+            "target_scope_pids".into(),
+            serde_json::to_string(&scope_pids).unwrap_or_else(|_| "[]".into()),
+        );
+        if let Some(pid) = request.target_pid {
+            parsed.meta.insert("target_pid".into(), pid.to_string());
+        }
+        if has_name_filter {
+            parsed.meta.insert(
+                "process_name_patterns".into(),
+                serde_json::to_string(&request.process_name_patterns)
+                    .unwrap_or_else(|_| "[]".into()),
+            );
+        }
+    }
     let ts = now_ms();
     let stem = source
         .file_stem()

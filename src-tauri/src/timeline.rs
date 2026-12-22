@@ -630,17 +630,29 @@ fn build_timeline_json(conn: &Connection) -> Result<(String, TimelineStats)> {
     let mut min_start = 0.0f64;
     let mut max_end = if duration_ms.is_finite() { duration_ms.max(1.0) } else { 1.0 };
     load_spans(conn, &mut tables, &mut min_start, &mut max_end).context("读取 spans 表失败")?;
-    // 目标进程 = 有 SDK 打点（Span）的进程；没有任何 Span 时退化为不按 PID 过滤。
-    let target_pids: HashSet<u32> = tables
-        .processes
-        .values()
-        .filter(|p| !p.spans.is_empty())
-        .map(|p| p.pid)
-        .collect();
-    let scope = if target_pids.is_empty() {
-        None
+    // 导入时显式指定了目标 PID / 进程名过滤：以当时命中的目标进程集合为准，
+    // 即使其中某些进程（如 wps.exe / wpscloudsvr.exe）只有 CPU 采样、没有 SDK Span，
+    // 也要保留它们的线程、采样与等待区间。
+    let explicit_scope: Option<HashSet<u32>> = meta_map
+        .get("target_scope_pids")
+        .and_then(|s| serde_json::from_str::<Vec<u32>>(s).ok())
+        .map(|v| v.into_iter().collect());
+    let scope = if explicit_scope.is_some() {
+        explicit_scope
     } else {
-        Some(target_pids)
+        // 未显式过滤（全系统录制）或旧版本数据库：默认只展示有 SDK 打点的进程；
+        // 完全没有 Span 时退化为不按 PID 过滤。
+        let target_pids: HashSet<u32> = tables
+            .processes
+            .values()
+            .filter(|p| !p.spans.is_empty())
+            .map(|p| p.pid)
+            .collect();
+        if target_pids.is_empty() {
+            None
+        } else {
+            Some(target_pids)
+        }
     };
     let stacks = load_callstacks(conn).context("读取 callstacks 表失败")?;
     let (samples, total_slots, resolved_slots) =
@@ -997,5 +1009,29 @@ mod tests {
         assert!(data["symtab"].as_array().unwrap().iter().all(|s| !s[1].as_str().unwrap().contains("other.dll")));
         assert_eq!(data["meta"]["symbol_resolved_ratio"], 1.0);
         assert!(data["meta"]["gaps"].as_array().is_some());
+
+        // 导入时显式指定了进程范围（例如 ^et\.exe$;^wps）：即使目标是“仅采样、
+        // 没有 SDK Span”的进程，也必须保留其采样栈与等待区间。
+        let mut scoped_trace = trace.clone();
+        scoped_trace
+            .meta
+            .insert("target_scope_pids".into(), "[100,200]".into());
+        let (_, scoped_view) = render_trace(&scoped_trace, "scope_explicit");
+        let scoped = embedded_json(&scoped_view.html);
+        let scoped_procs = scoped["processes"].as_array().unwrap();
+        assert_eq!(scoped_procs.len(), 2);
+        assert_eq!(scoped_procs[0]["pid"], 100);
+        assert_eq!(scoped_procs[1]["pid"], 200);
+        assert_eq!(scoped_procs[1]["name"], "other.exe");
+        assert!(scoped_procs[1]["spans"].as_array().unwrap().is_empty());
+        assert_eq!(scoped_view.sample_count, 2);
+        assert_eq!(scoped_view.wait_count, 2);
+        assert!(scoped["samples"].as_array().unwrap().iter().any(|s| s[1] == 200));
+        assert!(scoped["waits"].as_array().unwrap().iter().any(|w| w[0] == 200));
+        assert!(scoped["symtab"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s[1].as_str().unwrap().contains("other.dll!Noise")));
     }
 }
