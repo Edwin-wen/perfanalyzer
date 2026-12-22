@@ -961,8 +961,11 @@
     // ── 数据推导（泳道 / 色块） ──
     function build() {
       var lanePids = {};
+      var showAllTargets = !!(D.meta && D.meta.explicit_process_scope);
       D.processes.forEach(function (p) {
-        // 目标进程范围（含正则命中的、只有 CPU 采样没有 SDK Span 的进程）全部画泳道
+        // 显式指定了目标 PID / 进程名正则时，命中的进程（含只有 CPU 采样、没有 SDK Span 的）
+        // 全部画泳道；未显式过滤的全系统 Trace 只给有 SDK Span 的进程画泳道，避免海量系统进程撑爆概览。
+        if (!showAllTargets && !(p.spans || []).length) return;
         lanePids[p.pid] = lanes.length;
         lanes.push({
           pid: p.pid, name: p.name || p.type_label || ("PID " + p.pid),

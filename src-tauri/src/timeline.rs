@@ -673,6 +673,7 @@ fn build_timeline_json(conn: &Connection) -> Result<(String, TimelineStats)> {
         .get("target_scope_pids")
         .and_then(|s| serde_json::from_str::<Vec<u32>>(s).ok())
         .map(|v| v.into_iter().collect());
+    let explicit_process_scope = explicit_scope.is_some();
     let scope = if explicit_scope.is_some() {
         explicit_scope
     } else {
@@ -795,6 +796,8 @@ fn build_timeline_json(conn: &Connection) -> Result<(String, TimelineStats)> {
         "end_ms": round3(end_ms),
         "row_count": row_count,
         "stack_order": "leaf_to_root",
+        // 显式指定了目标 PID / 进程名正则：概览泳道绘制全部命中进程（含仅采样无 Span 的进程）
+        "explicit_process_scope": explicit_process_scope,
         "samples_source": if sample_count > 0 { "cpu_samples" } else { "none" },
         "symbol_resolved_ratio": round4(symbol_resolved_ratio),
         "waits": {
@@ -909,6 +912,7 @@ mod tests {
         assert_eq!(data["meta"]["row_ms"], 1.0);
         assert_eq!(data["meta"]["samples_source"], "cpu_samples");
         assert_eq!(data["meta"]["stack_order"], "leaf_to_root");
+        assert_eq!(data["meta"]["explicit_process_scope"], false);
         let spans: usize = data["processes"]
             .as_array()
             .unwrap()
@@ -1057,6 +1061,7 @@ mod tests {
             .insert("target_scope_pids".into(), "[100,200]".into());
         let (_, scoped_view) = render_trace(&scoped_trace, "scope_explicit");
         let scoped = embedded_json(&scoped_view.html);
+        assert_eq!(scoped["meta"]["explicit_process_scope"], true);
         let scoped_procs = scoped["processes"].as_array().unwrap();
         assert_eq!(scoped_procs.len(), 2);
         assert_eq!(scoped_procs[0]["pid"], 100);
