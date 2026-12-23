@@ -15,10 +15,30 @@
 #include <atomic>
 #include <cstdint>
 
+// 库类型/符号导出 -----------------------------------------------------------
+// 默认按静态库使用，无需额外定义。
+// 使用动态库时：
+//   - 通过 CMake 的 prof::profiler_sdk 目标引入，编译定义会自动带上；
+//   - 手动引入时，Windows 消费者需定义 PROFILER_SDK_SHARED；
+//   - 构建动态库本身时由 CMake 定义 PROFILER_SDK_BUILDING。
+#if defined(_WIN32)
+#  if defined(PROFILER_SDK_BUILDING)
+#    define PROFILER_SDK_API __declspec(dllexport)
+#  elif defined(PROFILER_SDK_SHARED)
+#    define PROFILER_SDK_API __declspec(dllimport)
+#  else
+#    define PROFILER_SDK_API
+#  endif
+#elif defined(__GNUC__) || defined(__clang__)
+#  define PROFILER_SDK_API __attribute__((visibility("default")))
+#else
+#  define PROFILER_SDK_API
+#endif
+
 namespace prof {
 
 // 全局录制开关。热路径只读取该原子变量。
-extern std::atomic<bool> g_enabled;
+extern PROFILER_SDK_API std::atomic<bool> g_enabled;
 
 // 单次原子读取，无锁。
 inline bool IsEnabled() noexcept {
@@ -27,19 +47,19 @@ inline bool IsEnabled() noexcept {
 
 // 生命周期 ------------------------------------------------------------------
 // 初始化并开启打点(注册平台 Provider)。重复调用安全。
-void Init(const char* app_name);
+PROFILER_SDK_API void Init(const char* app_name);
 // 关闭打点并注销平台 Provider。
 // 注意：Shutdown 不得与其它线程正在执行的 Begin/End 打点并发调用。
-void Shutdown();
+PROFILER_SDK_API void Shutdown();
 // 运行期动态开关；未 Init 时 SetEnabled(true) 无效。
-void SetEnabled(bool enabled);
+PROFILER_SDK_API void SetEnabled(bool enabled);
 
 // 底层平台桥接函数(开启时由各端 backend_*.cpp 实现) ------------------------
-void BeginSyncSpan(const char* category, const char* name);
-void EndSyncSpan();
-void BeginAsyncSpan(const char* category, const char* name, uint64_t cookie);
-void EndAsyncSpan(const char* category, const char* name, uint64_t cookie);
-void EmitCounter(const char* category, const char* name, int64_t value);
+PROFILER_SDK_API void BeginSyncSpan(const char* category, const char* name);
+PROFILER_SDK_API void EndSyncSpan();
+PROFILER_SDK_API void BeginAsyncSpan(const char* category, const char* name, uint64_t cookie);
+PROFILER_SDK_API void EndAsyncSpan(const char* category, const char* name, uint64_t cookie);
+PROFILER_SDK_API void EmitCounter(const char* category, const char* name, int64_t value);
 
 // RAII 作用域打点：构造/析构各只做一次原子开关判断；关闭时不调用任何后端。
 class ScopedEvent {
